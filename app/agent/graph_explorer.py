@@ -136,7 +136,12 @@ def merge_social_workspace(
             dst = str(e.get("target") or "").strip()
             rel = str(e.get("relation") or "follows").strip()
             if src and dst and src != dst:
-                edge_map[(src, dst, rel)] = {"source": src, "target": dst, "relation": rel}
+                edge_item: dict[str, Any] = {"source": src, "target": dst, "relation": rel}
+                if e.get("confidence") is not None:
+                    edge_item["confidence"] = e["confidence"]
+                if isinstance(e.get("evidence"), dict) and e["evidence"]:
+                    edge_item["evidence"] = e["evidence"]
+                edge_map[(src, dst, rel)] = edge_item
 
         for tid in ws.get("target_ids") or []:
             s = str(tid).strip()
@@ -208,8 +213,19 @@ def seed_social_workspace(
             src = str(e.get("source") or "")
             dst = str(e.get("target") or "")
             rel = str(e.get("relation") or "")
-            if src and dst and rel in ("follows", "same", "alike") and src != "keyword" and dst != "keyword":
-                edges.append({"source": src, "target": dst, "relation": rel})
+            if (
+                src
+                and dst
+                and rel in ("follows", "same", "alike", "manual", "face_same", "co_appear")
+                and src != "keyword"
+                and dst != "keyword"
+            ):
+                edge_obj = {"source": src, "target": dst, "relation": rel}
+                if e.get("confidence") is not None:
+                    edge_obj["confidence"] = e["confidence"]
+                if isinstance(e.get("evidence"), dict):
+                    edge_obj["evidence"] = e["evidence"]
+                edges.append(edge_obj)
 
     for pid, uid in (target_accounts or {}).items():
         if not pid or not uid:
@@ -317,15 +333,29 @@ def score_and_prune_candidates(
 
     follow_edges: set[tuple[str, str]] = set()
     same_neighbors: Counter[str] = Counter()
+    face_same_with_target: set[str] = set()
+    coappear_with_target: set[str] = set()
     for e in edges:
         src = str(e.get("source") or "")
         dst = str(e.get("target") or "")
         rel = str(e.get("relation") or "")
         if rel == "follows":
             follow_edges.add((src, dst))
-        elif rel in ("same", "alike"):
+        elif rel in ("same", "alike", "manual"):
             same_neighbors[src] += 1
             same_neighbors[dst] += 1
+        elif rel == "face_same":
+            same_neighbors[src] += 1
+            same_neighbors[dst] += 1
+            if src in target_ids:
+                face_same_with_target.add(dst)
+            if dst in target_ids:
+                face_same_with_target.add(src)
+        elif rel == "co_appear":
+            if src in target_ids:
+                coappear_with_target.add(dst)
+            if dst in target_ids:
+                coappear_with_target.add(src)
 
     # 识别目标 1-hop 邻居集合与邻居间三角闭合边
     direct_neighbors: set[str] = set()
@@ -377,15 +407,18 @@ def score_and_prune_candidates(
         is_mutual = any((tid, nid) in follow_edges and (nid, tid) in follow_edges for tid in target_ids)
         is_following = any((tid, nid) in follow_edges for tid in target_ids)
         is_follower = any((nid, tid) in follow_edges for tid in target_ids)
+        is_face_same = nid in face_same_with_target
+        is_coappear = nid in coappear_with_target
         tri = triangle_links[nid]
 
-        # ---- 剪枝规则（先剔除明显大 V 与机构号，但保留被目标公开互关且非超大号的例外） ----
+        # ---- 剪枝规则（先剔除明显大 V 与机构号，但保留被目标公开互关或视觉命中且非超大号的例外） ----
         prune_reason = ""
-        if verified and not include_verified and not (is_mutual and fans < celebrity_fans_threshold):
+        has_strong_link = is_mutual or is_face_same or is_coappear
+        if verified and not include_verified and not (has_strong_link and fans < celebrity_fans_threshold):
             prune_reason = "官方认证/公众账号"
-        elif fans >= celebrity_fans_threshold:
+        elif fans >= celebrity_fans_threshold and not is_face_same:
             prune_reason = f"高粉公众账号 (≥{celebrity_fans_threshold} 粉)"
-        elif not is_mutual and tri == 0 and _is_institutional_name(nickname, signature):
+        elif not has_strong_link and tri == 0 and _is_institutional_name(nickname, signature):
             prune_reason = "机构/资讯/官方号"
 
         if prune_reason:
@@ -416,6 +449,13 @@ def score_and_prune_candidates(
         elif is_following:
             score += 0.08
             reasons.append("目标单向关注")
+
+        if is_face_same:
+            score += 0.45
+            reasons.append("视觉面部高度一致（疑似同一人）")
+        if is_coappear:
+            score += 0.35
+            reasons.append("合照同框视觉关联（线下社交圈）")
 
         if tri > 0:
             score += min(0.30, 0.12 * tri)

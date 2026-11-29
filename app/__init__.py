@@ -32,6 +32,10 @@ def create_app() -> Flask:
     from app.services.log_hub import install_tee
     install_tee()
 
+    # 惰性注册本地 ONNX 人脸提取器（若已安装 numpy/opencv/onnxruntime，零启动耗时）
+    from app.services.face_extractor import ensure_default_face_extractor
+    ensure_default_face_extractor()
+
     # 注册路由
     from app.routes.api import bp as api_bp
     from app.routes.views import bp as views_bp

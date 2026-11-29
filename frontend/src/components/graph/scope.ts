@@ -52,6 +52,11 @@ export function createGraphScope(
     ) => controller.run(() => controller.hideSelectedNode(...args)),
     expandSocial: (...args: Parameters<GraphController["expandSocial"]>) =>
       controller.run(() => controller.expandSocial(...args)),
+    matchNodeFaces: (...args: Parameters<GraphController["matchNodeFaces"]>) =>
+      controller.run(() => controller.matchNodeFaces(...args)),
+    scanAndMatchNodeFaces: (
+      ...args: Parameters<GraphController["scanAndMatchNodeFaces"]>
+    ) => controller.run(() => controller.scanAndMatchNodeFaces(...args)),
     onCookieSaved: (...args: Parameters<GraphController["onCookieSaved"]>) =>
       controller.run(() => controller.onCookieSaved(...args)),
     setKeyword: (value: GraphController["keyword"]) =>

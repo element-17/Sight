@@ -66,6 +66,51 @@ export function buildOption(
         `<div class='g-tip-name'>${sn} ↔ ${tn}</div>` +
         `<div class='g-tip-rel'>已手动标记为同一人的不同账号（点击连线可解除）</div>`
       );
+    const facePairHtml = (e: GraphEdge) => {
+      const m = e.evidence?.matches?.[0];
+      if (!m?.source_crop_url || !m?.target_crop_url) return "";
+      const leftUrl = this.esc(m.source_crop_url);
+      const rightUrl = this.esc(m.target_crop_url);
+      return (
+        `<div class='g-tip-faces'>` +
+        `<img class='g-tip-face' src='${leftUrl}' onerror=\"this.style.display='none'\" />` +
+        `<span class='g-tip-face-sep'>↔</span>` +
+        `<img class='g-tip-face' src='${rightUrl}' onerror=\"this.style.display='none'\" />` +
+        `</div>`
+      );
+    };
+    if (e.relation === "face_same") {
+      const sim =
+        typeof e.confidence === "number"
+          ? `（相似度 ${(e.confidence * 100).toFixed(1)}%` +
+            (e.evidence?.match_count ? ` · ${e.evidence.match_count} 组匹配` : "") +
+            "）"
+          : "";
+      const reason = e.evidence?.reason
+        ? `<div class='g-tip-sig'>${this.esc(e.evidence.reason)}</div>`
+        : "";
+      return (
+        `<div class='g-tip-name'>${sn} ↔ ${tn}</div>` +
+        `<div class='g-tip-rel'>面部特征高度一致，疑似同一人${sim}</div>` +
+        `${facePairHtml(e)}${reason}`
+      );
+    }
+    if (e.relation === "co_appear") {
+      const sim =
+        typeof e.confidence === "number"
+          ? `（相似度 ${(e.confidence * 100).toFixed(1)}%` +
+            (e.evidence?.hop ? ` · ${e.evidence.hop} 跳邻居` : "") +
+            "）"
+          : "";
+      const reason = e.evidence?.reason
+        ? `<div class='g-tip-sig'>${this.esc(e.evidence.reason)}</div>`
+        : "";
+      return (
+        `<div class='g-tip-name'>${sn} ⋯ ${tn}</div>` +
+        `<div class='g-tip-rel'>合照同框视觉关联，疑似线下认识${sim}</div>` +
+        `${facePairHtml(e)}${reason}`
+      );
+    }
     return `<div class='g-tip-rel'>关键词「${this.esc(data.keyword)}」搜索命中 <b>${tn}</b></div>`;
   };
   // 节点 badge：还有未展开的人时，在昵称旁附加一个"剩余 N"胶囊（rich 文本）
@@ -190,6 +235,27 @@ export function buildOption(
             width: 2.4,
             opacity: 0.95,
             curveness: 0.14,
+          },
+        };
+      if (e.relation === "face_same")
+        return {
+          ...e,
+          lineStyle: {
+            color: this.FACE_SAME_COLOR,
+            width: 2.6,
+            opacity: 0.95,
+            curveness: 0.16,
+          },
+        };
+      if (e.relation === "co_appear")
+        return {
+          ...e,
+          lineStyle: {
+            color: this.CO_APPEAR_COLOR,
+            width: 2.0,
+            type: "dashed",
+            opacity: 0.9,
+            curveness: 0.2,
           },
         };
       return {

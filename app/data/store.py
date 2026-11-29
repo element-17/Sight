@@ -24,6 +24,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Iterator, Optional
 
+from app.data.graph_store import GraphFaceStoreMixin
 from app.paths import get_runtime_dir
 
 # 数据库路径（源码运行在项目根目录；打包运行在可执行文件同级目录）
@@ -38,7 +39,7 @@ def _now_iso() -> str:
     return datetime.now(CST).isoformat(timespec="seconds")
 
 
-class DataStore:
+class DataStore(GraphFaceStoreMixin):
     """数据持久化存储"""
 
     def __init__(self, db_path: Path = None):
@@ -152,6 +153,7 @@ class DataStore:
                 CREATE INDEX IF NOT EXISTS idx_agent_profiles_updated
                 ON agent_profiles(updated_at DESC)
             """)
+            self._init_graph_face_schema(conn)
             conn.commit()
 
     # ==================== 哈希计算 ====================
@@ -418,6 +420,7 @@ class DataStore:
                     (name, keyword, payload, node_count, edge_count, now, now),
                 )
                 graph_id = cur.lastrowid
+            self._sync_graph_entities(conn, int(graph_id), data, now=now)
             conn.commit()
         return graph_id
 
@@ -430,7 +433,7 @@ class DataStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_graph(self, graph_id: int) -> Optional[dict]:
+    def get_graph(self, graph_id: int, include_derived_edges: bool = True) -> Optional[dict]:
         """获取一张图谱的完整数据（元信息 + data 字段里的 nodes/edges）。"""
         with self._connect() as conn:
             row = conn.execute(
@@ -438,18 +441,24 @@ class DataStore:
                 "FROM graphs WHERE id=?",
                 (graph_id,),
             ).fetchone()
-        if not row:
-            return None
-        result = dict(row)
-        result["data"] = json.loads(result.pop("data_json"))
+            if not row:
+                return None
+            result = dict(row)
+            data = json.loads(result.pop("data_json"))
+            if include_derived_edges and isinstance(data, dict):
+                data = self._merge_derived_graph_edges(conn, int(graph_id), data)
+        result["data"] = data
         return result
 
     def delete_graph(self, graph_id: int) -> bool:
-        """删除一张已保存图谱。返回 True 表示删除成功。"""
+        """删除一张已保存图谱及其成员关联（保留全局账号节点与人脸特征资产）。返回 True 表示删除成功。"""
         with self._connect() as conn:
-            conn.execute("DELETE FROM graphs WHERE id=?", (graph_id,))
+            cur = conn.execute("DELETE FROM graphs WHERE id=?", (graph_id,))
+            deleted = bool(cur.rowcount and cur.rowcount > 0)
+            if deleted:
+                conn.execute("DELETE FROM graph_members WHERE graph_id=?", (graph_id,))
             conn.commit()
-            return conn.total_changes > 0
+            return deleted
 
     # ==================== AI Agent 侧写档案持久化 ====================
 

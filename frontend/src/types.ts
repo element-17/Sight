@@ -261,10 +261,91 @@ export interface GraphNode extends Record<string, unknown> {
   x?: number;
   y?: number;
 }
+export interface FaceEdgeMatch {
+  source_node?: string;
+  target_node?: string;
+  source_face_id?: number;
+  target_face_id?: number;
+  similarity?: number;
+  source_media_type?: string;
+  target_media_type?: string;
+  source_crop_url?: string;
+  target_crop_url?: string;
+  source_face_count?: number;
+  target_face_count?: number;
+}
+export interface FaceEdgeEvidence extends Record<string, unknown> {
+  max_similarity?: number;
+  match_count?: number;
+  model_ver?: string;
+  reason?: string;
+  hop?: number;
+  matches?: FaceEdgeMatch[];
+}
+export interface FaceRecord {
+  id: number;
+  node_id: string;
+  media_hash: string;
+  media_url: string;
+  media_type: string;
+  face_index: number;
+  face_count: number;
+  is_primary: boolean;
+  det_score: number;
+  quality_score: number;
+  model_ver: string;
+  dim: number;
+  crop_id: string;
+  crop_url: string;
+  meta?: Record<string, unknown>;
+  created_at: string;
+}
+export interface FaceScanResult {
+  node_id: string;
+  graph_id?: number | null;
+  model_ver?: string;
+  backend?: string;
+  scanned_nodes: number;
+  processed_media: number;
+  new_faces: number;
+  root_faces_count: number;
+  candidate_nodes: number;
+  candidate_faces: number;
+  discovered_edges: GraphEdge[];
+  message?: string;
+}
+export interface FaceScanJob {
+  job_id: string;
+  node_id: string;
+  status: "queued" | "running" | "done" | "failed";
+  stage: string;
+  progress?: {
+    done_nodes?: number;
+    total_nodes?: number;
+    extracted_faces?: number;
+    processed_media?: number;
+  };
+  result?: FaceScanResult | null;
+  error?: string;
+}
 export interface GraphEdge extends Record<string, unknown> {
   source: string;
   target: string;
   relation: string;
+  confidence?: number;
+  evidence?: FaceEdgeEvidence;
+}
+export interface FaceMatchResponse {
+  node_id?: string;
+  graph_id?: number;
+  scope?: string;
+  hops?: number;
+  backend?: string;
+  query_faces?: number;
+  candidate_nodes?: number;
+  candidate_faces?: number;
+  discovered_edges: GraphEdge[];
+  message?: string;
 }
 export interface ExpandProgress {
   followsLoaded: number;

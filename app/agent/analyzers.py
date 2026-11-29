@@ -237,8 +237,11 @@ def analyze_social_network(
             rel = str(e.get("relation") or "")
             if rel == "follows" and src and dst:
                 follow_edges.add((src, dst))
-            elif rel in ("same", "alike") and src and dst:
-                same_edges.append({"source": src, "target": dst, "relation": rel})
+            elif rel in ("same", "alike", "manual", "face_same", "co_appear") and src and dst:
+                item = {"source": src, "target": dst, "relation": rel}
+                if e.get("confidence") is not None:
+                    item["confidence"] = e["confidence"]
+                same_edges.append(item)
 
     # 补充来自单平台 payload 的关注/粉丝边
     for pid, payload in (platform_payloads or {}).items():

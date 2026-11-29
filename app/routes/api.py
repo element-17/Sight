@@ -7,6 +7,7 @@
   - account_routes.py  /platforms, /credentials/*, /accounts/*, /<platform>/status|cache/clear
   - platform_routes.py /<platform>/search|playlist|all, /bilibili/archives, /qqmusic/qr-login/*
   - graph_routes.py    /graph/search|expand/*|refresh_nodes|save|saved*
+  - face_routes.py     /face/status|crop/*|models/prepare|embeddings*|extract|scan/*|match/*|search, /graph/neighbors
   - timeline_routes.py /timeline, /timeline/<id>
   - agent_routes.py    /agent/config*, /agent/sessions*
 """
@@ -28,6 +29,7 @@ _store = None
 from app.routes import (  # noqa: E402, F401
     account_routes,
     agent_routes,
+    face_routes,
     graph_routes,
     logs_routes,
     platform_routes,

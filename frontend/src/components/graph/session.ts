@@ -68,6 +68,8 @@ export function consumePendingGraph(this: GraphController) {
   this.bulk.stop = true; // 若一键展开还在跑，立即停下
   this.stopQueuePolling(); // 换图后旧图的队列结果不再合并，轮询随之停止
   this.expandBusyIds.clear();
+  this.faceMatchBusyIds.clear();
+  this.faceScanBusyIds.clear();
   this.bulk.busy = false;
   this.pausedQueues = [];
   this.selected = null;

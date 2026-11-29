@@ -12,7 +12,10 @@ export function GraphNodeCard({ scope }: { scope: GraphScope }) {
     selected,
     expandLimit,
     expandBusyIds,
+    faceMatchBusyIds,
+    faceScanBusyIds,
     selectedId,
+    selectedFaces,
     selectedExpandMsg,
     selectedExpandMsgIsError,
     selectedProgText,
@@ -21,6 +24,8 @@ export function GraphNodeCard({ scope }: { scope: GraphScope }) {
     startLinkFrom,
     hideSelectedNode,
     expandSocial,
+    matchNodeFaces,
+    scanAndMatchNodeFaces,
     setSelected,
     homeUrl,
     canExpandMore,
@@ -112,6 +117,38 @@ export function GraphNodeCard({ scope }: { scope: GraphScope }) {
               {" 标记同人"}
             </button>
             <button
+              title="自动采集该节点与附近 1 跳非大V节点的头像与作品图片，本地 ONNX 提取人像特征并比对建边"
+              disabled={
+                faceScanBusyIds.has(selectedId) ||
+                faceMatchBusyIds.has(selectedId)
+              }
+              className={cx("btn btn-sm")}
+              onClick={() => {
+                scanAndMatchNodeFaces(true);
+              }}
+            >
+              {faceScanBusyIds.has(selectedId) ? (
+                <span className={cx("spinner spinner-sm")}></span>
+              ) : null}
+              {faceScanBusyIds.has(selectedId) ? "提脸中…" : "提脸并比对"}
+            </button>
+            <button
+              title="直接拿已录入的人脸特征与附近 2 跳节点比对（不重新抓作品）"
+              disabled={
+                faceMatchBusyIds.has(selectedId) ||
+                faceScanBusyIds.has(selectedId)
+              }
+              className={cx("btn btn-sm")}
+              onClick={() => {
+                matchNodeFaces("neighbors");
+              }}
+            >
+              {faceMatchBusyIds.has(selectedId) ? (
+                <span className={cx("spinner spinner-sm")}></span>
+              ) : null}
+              {faceMatchBusyIds.has(selectedId) ? "比对中…" : "仅比对已有"}
+            </button>
+            <button
               title="把该节点从图中移除（认为价值不大），仅通过它连入图的子节点会一并排除；可随时点击下方计数还原"
               className={cx("btn btn-sm vg-btn-danger")}
               onClick={() => {
@@ -159,6 +196,46 @@ export function GraphNodeCard({ scope }: { scope: GraphScope }) {
               {"该平台暂不支持获取关注/粉丝列表"}
             </p>
           )}
+          {selectedFaces.length ? (
+            <div className={cx("vg-face-section")}>
+              <div className={cx("vg-face-head")}>
+                {"已提取人像（"}
+                {selectedFaces.length}
+                {" 张）"}
+              </div>
+              <div className={cx("vg-face-strip")}>
+                {selectedFaces.slice(0, 8).map((f) => {
+                  const typeLabel =
+                    f.media_type === "avatar"
+                      ? "头像"
+                      : f.media_type === "cover"
+                        ? "作品封面"
+                        : f.media_type === "frame"
+                          ? "视频帧"
+                          : "作品/动态";
+                  const tip = `${typeLabel}${f.face_count > 1 ? ` · ${f.face_count}人合照` : ""}${f.is_primary ? " · 主脸" : ""}（清晰度 ${Math.round(f.quality_score * 100)}%）`;
+                  return (
+                    <div
+                      key={f.id}
+                      title={tip}
+                      className={cx("vg-face-item", { primary: f.is_primary })}
+                    >
+                      {f.crop_url ? (
+                        <img
+                          src={f.crop_url}
+                          alt={typeLabel}
+                          className={cx("vg-face-thumb")}
+                        />
+                      ) : null}
+                      {f.is_primary ? (
+                        <span className={cx("vg-face-badge")}>主</span>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
           {selectedExpandMsg ? (
             <p
               className={cx("vg-info-msg", {

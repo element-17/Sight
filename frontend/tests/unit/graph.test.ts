@@ -277,4 +277,158 @@ describe("graph data and persistence", () => {
     expect(c.buildOption()).toBeTruthy();
     c.dispose();
   });
+  it("merges face_same and co_appear edges from matchNodeFaces and renders distinct styles", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/face/match/node")) {
+          return Promise.resolve(
+            ok({
+              node_id: "netease:1",
+              candidate_nodes: 2,
+              candidate_faces: 3,
+              discovered_edges: [
+                {
+                  source: "bilibili:3",
+                  target: "netease:1",
+                  relation: "face_same",
+                  confidence: 0.91,
+                  evidence: { match_count: 2, reason: "双方主脸高度相似" },
+                },
+                {
+                  source: "netease:1",
+                  target: "netease:2",
+                  relation: "co_appear",
+                  confidence: 0.78,
+                  evidence: { hop: 1, reason: "合照同框" },
+                },
+              ],
+            }),
+          );
+        }
+        return Promise.resolve(ok(url.includes("/saved") ? [] : { id: 1 }));
+      }),
+    );
+    const c = new GraphController();
+    c.result = {
+      ...graph(),
+      nodes: [...graph().nodes, node("bilibili", "3", "BiliSelf")],
+    };
+    c.selected = c.result.nodes[1];
+    await c.matchNodeFaces("neighbors");
+    expect(c.faceSameCount).toBe(1);
+    expect(c.coAppearCount).toBe(1);
+    expect(c.expandMsgs["netease:1"]).toContain("面部同人 1");
+    expect(c.expandMsgs["netease:1"]).toContain("合照同框 1");
+    const opt = c.buildOption() as {
+      series?: Array<{
+        links?: Array<{ relation?: string; lineStyle?: { color?: string } }>;
+      }>;
+    };
+    const links = opt.series?.[0]?.links || [];
+    expect(
+      links.find((l) => l.relation === "face_same")?.lineStyle?.color,
+    ).toBe(c.FACE_SAME_COLOR);
+    expect(
+      links.find((l) => l.relation === "co_appear")?.lineStyle?.color,
+    ).toBe(c.CO_APPEAR_COLOR);
+    c.dispose();
+  });
+  it("runs scanAndMatchNodeFaces polling job and loads node face thumbnails", async () => {
+    let polls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/face/scan/node")) {
+          return Promise.resolve(
+            ok({
+              job_id: "job123",
+              node_id: "netease:1",
+              status: "running",
+              stage: "正在采集作品…",
+            }),
+          );
+        }
+        if (url.includes("/face/scan/jobs/job123")) {
+          polls++;
+          return Promise.resolve(
+            ok({
+              job_id: "job123",
+              node_id: "netease:1",
+              status: "done",
+              stage: "扫描与比对完成",
+              result: {
+                node_id: "netease:1",
+                scanned_nodes: 3,
+                processed_media: 8,
+                new_faces: 4,
+                root_faces_count: 2,
+                candidate_nodes: 2,
+                candidate_faces: 2,
+                discovered_edges: [
+                  {
+                    source: "bilibili:3",
+                    target: "netease:1",
+                    relation: "face_same",
+                    confidence: 0.88,
+                    evidence: {
+                      reason: "双方主脸一致",
+                      matches: [
+                        {
+                          source_crop_url: "/api/face/crop/aaaaaaaaaaaaaaaaaaaaaaaa",
+                          target_crop_url: "/api/face/crop/bbbbbbbbbbbbbbbbbbbbbbbb",
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            }),
+          );
+        }
+        if (url.includes("/face/embeddings")) {
+          return Promise.resolve(
+            ok({
+              count: 1,
+              faces: [
+                {
+                  id: 1,
+                  node_id: "netease:1",
+                  media_hash: "h1",
+                  media_url: "",
+                  media_type: "avatar",
+                  face_index: 0,
+                  face_count: 1,
+                  is_primary: true,
+                  det_score: 0.98,
+                  quality_score: 0.9,
+                  model_ver: "buffalo_l:w600k_r50",
+                  dim: 512,
+                  crop_id: "bbbbbbbbbbbbbbbbbbbbbbbb",
+                  crop_url: "/api/face/crop/bbbbbbbbbbbbbbbbbbbbbbbb",
+                  created_at: "2026-11-29T19:00:00+08:00",
+                },
+              ],
+            }),
+          );
+        }
+        return Promise.resolve(ok(url.includes("/saved") ? [] : { id: 1 }));
+      }),
+    );
+    const c = new GraphController();
+    c.sleep = () => Promise.resolve();
+    c.result = {
+      ...graph(),
+      nodes: [...graph().nodes, node("bilibili", "3", "BiliSelf")],
+    };
+    c.selected = c.result.nodes[1];
+    await c.scanAndMatchNodeFaces(true);
+    await Promise.resolve();
+    expect(polls).toBe(1);
+    expect(c.faceSameCount).toBe(1);
+    expect(c.expandMsgs["netease:1"]).toContain("扫描完成");
+    expect(c.expandMsgs["netease:1"]).toContain("面部同人 1");
+    expect(c.selectedFaces).toHaveLength(1);
+    c.dispose();
+  });
 });

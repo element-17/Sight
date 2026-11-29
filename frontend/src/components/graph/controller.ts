@@ -16,6 +16,9 @@ import {
 } from "../../store";
 import type {
   ExpandProgress,
+  FaceMatchResponse,
+  FaceRecord,
+  FaceScanJob,
   GraphData,
   GraphNode,
   PausedQueue,
@@ -80,6 +83,8 @@ export class GraphController {
   SAME_COLOR = "#d5372f";
   MUTUAL_COLOR = "#1e9e55"; // 互相关注：绿色实线
   MANUAL_COLOR = "#7c4dff"; // 手动标记同人：紫色实线
+  FACE_SAME_COLOR = "#e67e22"; // 面部一致：橙色粗实线
+  CO_APPEAR_COLOR = "#0097a7"; // 合照同框：青色虚线
   IRRELEVANT_FANS = 1000;
   keyword = "";
   loading = false;
@@ -108,6 +113,9 @@ export class GraphController {
   intercheckedIds: Set<string> = new Set<string>();
   expandProg: Map<string, ExpandProgress> = new Map<string, ExpandProgress>();
   expandBusyIds: Set<string> = new Set<string>();
+  faceMatchBusyIds: Set<string> = new Set<string>();
+  faceScanBusyIds: Set<string> = new Set<string>();
+  nodeFaces: Record<string, FaceRecord[]> = {};
   expandMsgs: Record<string, string> = {};
   viewFilter = "all";
   layoutMode = "force";
@@ -146,6 +154,9 @@ export class GraphController {
     return this.selected
       ? `${this.selected.platform}:${this.selected.uid}`
       : "";
+  }
+  get selectedFaces(): FaceRecord[] {
+    return this.selectedId ? this.nodeFaces[this.selectedId] || [] : [];
   }
   get selectedExpandMsg() {
     return this.selected ? this.expandMsgs[this.selectedId] || "" : "";
@@ -239,6 +250,18 @@ export class GraphController {
       ? this.result!.edges.filter((e) => e.relation === "manual").length
       : 0;
   }
+  get faceSameCount() {
+    return this.result
+      ? this.deriveDisplayEdges().filter((e) => e.relation === "face_same")
+          .length
+      : 0;
+  }
+  get coAppearCount() {
+    return this.result
+      ? this.deriveDisplayEdges().filter((e) => e.relation === "co_appear")
+          .length
+      : 0;
+  }
   get searchErrors() {
     return this.result ? Object.entries(this.result.errors || {}) : [];
   }
@@ -255,6 +278,8 @@ export class GraphController {
     if (this.bulk.busy) parts.push(this.bulkMsg);
     else if (this.queuePoll.active && !this.expandBusyIds.size)
       parts.push("后台展开队列执行中，结果将自动合入当前图谱…");
+    if (this.faceScanBusyIds.size)
+      parts.push(`正在采集作品并提取人像特征（${this.faceScanBusyIds.size} 个任务）…`);
     if (this.remark.busy) parts.push(this.remarkMsg);
     return parts.join(" · ");
   }
@@ -442,6 +467,136 @@ export class GraphController {
     this.refreshChart();
     this.persistGraph({ quiet: true });
   }
+  async matchNodeFaces(scope: "neighbors" | "graph" = "neighbors") {
+    const n = this.selected;
+    if (!n || !this.result || n.platform === "keyword") return;
+    const id = `${n.platform}:${n.uid}`;
+    if (this.faceMatchBusyIds.has(id)) return;
+    const version = this.version;
+    this.faceMatchBusyIds.add(id);
+    this.expandMsgs[id] = "正在比对附近节点面部特征…";
+    this.publish();
+    try {
+      const graphId = await this.ensureGraphId();
+      if (!this.isCurrent(version)) return;
+      const res = await api.post<FaceMatchResponse>("/face/match/node", {
+        node_id: id,
+        scope,
+        hops: 2,
+        graph_id: graphId,
+        persist_edges: true,
+      });
+      if (!this.isCurrent(version)) return;
+      const discovered = res.discovered_edges || [];
+      if (discovered.length) {
+        const added = this.mergeGraph({ edges: discovered });
+        this.refreshChart();
+        const sameCnt = discovered.filter(
+          (e) => e.relation === "face_same",
+        ).length;
+        const coCnt = discovered.filter(
+          (e) => e.relation === "co_appear",
+        ).length;
+        const parts: string[] = [];
+        if (sameCnt) parts.push(`面部同人 ${sameCnt}`);
+        if (coCnt) parts.push(`合照同框 ${coCnt}`);
+        this.expandMsgs[id] =
+          `面部比对完成（对比 ${res.candidate_nodes ?? 0} 个节点）：发现 ${parts.join(" · ")}${added.edges ? `（新增 ${added.edges} 条边）` : "（已存在）"}`;
+      } else {
+        this.expandMsgs[id] =
+          res.message ||
+          `面部比对完成（对比 ${res.candidate_nodes ?? 0} 个节点 / ${res.candidate_faces ?? 0} 张人脸），未发现高置信匹配`;
+      }
+    } catch (e) {
+      if (this.isCurrent(version)) {
+        this.expandMsgs[id] = `接口报错：${errorMessage(e)}`;
+      }
+    } finally {
+      this.faceMatchBusyIds.delete(id);
+      this.publish();
+    }
+  }
+  async loadNodeFaces(nodeId: string) {
+    if (!nodeId || nodeId === "keyword") return;
+    const version = this.version;
+    try {
+      const res = await api.get<{ count: number; faces: FaceRecord[] }>(
+        `/face/embeddings?node_id=${encodeURIComponent(nodeId)}&limit=12`,
+      );
+      if (!this.isCurrent(version)) return;
+      this.nodeFaces[nodeId] = res.faces || [];
+      this.publish();
+    } catch {
+      // 静默忽略查询失败，不影响节点卡片浏览
+    }
+  }
+  async scanAndMatchNodeFaces(includeNeighbors = true) {
+    const n = this.selected;
+    if (!n || !this.result || n.platform === "keyword") return;
+    const id = `${n.platform}:${n.uid}`;
+    if (this.faceScanBusyIds.has(id)) return;
+    const version = this.version;
+    this.faceScanBusyIds.add(id);
+    this.expandMsgs[id] = "正在准备视觉模型并采集账号与附近节点作品…";
+    this.publish();
+    try {
+      const graphId = await this.ensureGraphId();
+      if (!this.isCurrent(version)) return;
+      let job = await api.post<FaceScanJob>("/face/scan/node", {
+        node_id: id,
+        graph_id: graphId,
+        async: true,
+        include_neighbors: includeNeighbors,
+        neighbor_hops: 1,
+        max_neighbor_nodes: 6,
+        max_images_per_node: 10,
+        match_scope: "neighbors",
+        match_hops: 2,
+        persist_edges: true,
+      });
+      while (
+        this.isCurrent(version) &&
+        (job.status === "queued" || job.status === "running")
+      ) {
+        this.expandMsgs[id] = job.stage || "正在提取作品人像…";
+        this.publish();
+        await this.sleep(800);
+        if (!this.isCurrent(version)) return;
+        job = await api.get<FaceScanJob>(
+          `/face/scan/jobs/${encodeURIComponent(job.job_id)}`,
+        );
+      }
+      if (!this.isCurrent(version)) return;
+      if (job.status === "failed" || !job.result) {
+        this.expandMsgs[id] = `提取失败：${job.error || "未知错误"}`;
+        return;
+      }
+      const res = job.result;
+      const discovered = res.discovered_edges || [];
+      if (discovered.length) {
+        this.mergeGraph({ edges: discovered });
+        this.refreshChart();
+      }
+      await this.loadNodeFaces(id);
+      const sameCnt = discovered.filter((e) => e.relation === "face_same").length;
+      const coCnt = discovered.filter((e) => e.relation === "co_appear").length;
+      const relParts: string[] = [];
+      if (sameCnt) relParts.push(`面部同人 ${sameCnt}`);
+      if (coCnt) relParts.push(`合照同框 ${coCnt}`);
+      const relText = relParts.length
+        ? `，发现 ${relParts.join(" · ")}`
+        : "，暂未发现高置信人脸关联";
+      this.expandMsgs[id] =
+        `扫描完成：${res.scanned_nodes} 个节点 / ${res.processed_media} 张媒体，新提 ${res.new_faces} 张人像（当前节点共 ${res.root_faces_count} 张）${relText}`;
+    } catch (e) {
+      if (this.isCurrent(version)) {
+        this.expandMsgs[id] = `接口报错：${errorMessage(e)}`;
+      }
+    } finally {
+      this.faceScanBusyIds.delete(id);
+      this.publish();
+    }
+  }
   onChartClick(params: ChartClick) {
     if (params.dataType === "edge") {
       if (params.data?.relation === "manual")
@@ -458,6 +613,9 @@ export class GraphController {
       return; // 点了关键词节点或自己：视为取消连线模式
     }
     this.selected = n && n.platform !== "keyword" ? n : null;
+    if (this.selected) {
+      void this.loadNodeFaces(`${this.selected.platform}:${this.selected.uid}`);
+    }
     // 消息按节点独立保存：切换选中节点不影响其他节点的展开过程与结果
   }
   dismissStatus(key: string) {
@@ -752,6 +910,9 @@ export class GraphController {
       cookieModal: this.cookieModal,
       expandLimit: this.expandLimit,
       expandBusyIds: this.expandBusyIds,
+      faceMatchBusyIds: this.faceMatchBusyIds,
+      faceScanBusyIds: this.faceScanBusyIds,
+      selectedFaces: this.selectedFaces,
       viewFilter: this.viewFilter,
       layoutMode: this.layoutMode,
       frozen: this.frozen,
@@ -775,6 +936,8 @@ export class GraphController {
       sameCount: this.sameCount,
       followsCount: this.followsCount,
       manualCount: this.manualCount,
+      faceSameCount: this.faceSameCount,
+      coAppearCount: this.coAppearCount,
       searchErrors: this.searchErrors,
       taskText: this.taskText,
       noCookieSearched: this.noCookieSearched,

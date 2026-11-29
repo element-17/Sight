@@ -14,6 +14,8 @@ export function GraphFooter({ scope }: { scope: GraphScope }) {
     sameCount,
     followsCount,
     manualCount,
+    faceSameCount,
+    coAppearCount,
     onCookieSaved,
     setCookieOpen,
     restoreHidden,
@@ -38,6 +40,18 @@ export function GraphFooter({ scope }: { scope: GraphScope }) {
               <Fragment>
                 {" · 手动同人 "}
                 {manualCount}
+              </Fragment>
+            ) : null}
+            {faceSameCount ? (
+              <Fragment>
+                {" · 面部同人 "}
+                {faceSameCount}
+              </Fragment>
+            ) : null}
+            {coAppearCount ? (
+              <Fragment>
+                {" · 合照同框 "}
+                {coAppearCount}
               </Fragment>
             ) : null}
             {"） "}

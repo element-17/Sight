@@ -191,8 +191,9 @@ export function mergeGraph(this: GraphController, payload: ExpandPayload) {
   const nodes = this.result!.nodes;
   const edges = this.result!.edges;
   const ids = new Set(nodes.map((n) => n.id));
-  const ekeys = new Set(
-    edges.map((e) => `${e.source}|${e.target}|${e.relation}`),
+  const edgeIndex = new Map<string, number>();
+  edges.forEach((e, idx) =>
+    edgeIndex.set(`${e.source}|${e.target}|${e.relation}`, idx),
   );
   let addedNodes = 0;
   let addedEdges = 0;
@@ -208,8 +209,14 @@ export function mergeGraph(this: GraphController, payload: ExpandPayload) {
   ];
   for (const e of newEdges) {
     const k = `${e.source}|${e.target}|${e.relation}`;
-    if (ekeys.has(k)) continue;
-    ekeys.add(k);
+    const existingIdx = edgeIndex.get(k);
+    if (existingIdx !== undefined) {
+      if (e.confidence !== undefined || e.evidence !== undefined) {
+        edges[existingIdx] = { ...edges[existingIdx], ...e };
+      }
+      continue;
+    }
+    edgeIndex.set(k, edges.length);
     edges.push(e);
     addedEdges++;
   }
