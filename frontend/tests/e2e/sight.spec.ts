@@ -126,6 +126,30 @@ test("account add/test/disable/delete and QR login", async ({ page }) => {
   await expect(page.getByText("扫码关注示例", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
 });
+test("one-click browser web login saves primary and extra accounts", async ({
+  page,
+}) => {
+  await page.goto("/#/bilibili");
+  await expect(
+    page.getByText("测试用户-bilibili", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "账号", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "跳转 哔哩哔哩 登录", exact: true }).click();
+  await expect(
+    dialog.getByText(/等待在 Google Chrome 窗口完成登录/),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText(/主账号登录成功：网页登录用户（已同步 5 个 Cookie）/),
+  ).toBeVisible();
+  await dialog.getByPlaceholder("备注名（可选，如：小号1）").fill("跳转小号");
+  await dialog.getByRole("button", { name: "跳转登录添加", exact: true }).click();
+  await expect(
+    dialog.getByText(/附加账号「跳转小号」登录成功：网页登录用户/),
+  ).toBeVisible();
+  await expect(dialog.getByText("跳转小号", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+});
 test("terminal logs fall back to polling and queue tab stays usable", async ({
   page,
 }) => {

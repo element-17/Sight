@@ -74,6 +74,9 @@ export async function installMockApi(page: Page) {
     },
   ];
   let qrPolls = 0,
+    webLoginPolls = 0,
+    webLoginTarget: "primary" | "extra" = "primary",
+    webLoginName = "",
     queued = false,
     cursor = 0;
   let llmConfig: LlmConfig = {
@@ -408,6 +411,66 @@ export async function installMockApi(page: Page) {
           a.id === id ? { ...a, ...body } : a,
         );
       data = {};
+    } else if (path === "/web-login/info") {
+      data = {
+        available: true,
+        browser_name: "Google Chrome",
+        is_local: true,
+        unavailable_reason: "",
+        platforms: {},
+      };
+    } else if (/^\/web-login\/[^/]+\/start$/.test(path)) {
+      webLoginPolls = 0;
+      webLoginTarget = body?.target === "extra" ? "extra" : "primary";
+      webLoginName = body?.name || "";
+      data = {
+        session_id: "wl_mock_1",
+        platform: path.split("/")[2],
+        target: webLoginTarget,
+        account_name: webLoginName,
+        status: "waiting_login",
+        stage_text: "等待在 Google Chrome 窗口完成登录…",
+        hint: "在弹出的原站完成登录后将自动返回。",
+        browser_name: "Google Chrome",
+      };
+    } else if (path === "/web-login/status") {
+      webLoginPolls += 1;
+      if (webLoginPolls === 1) {
+        data = {
+          session_id: "wl_mock_1",
+          target: webLoginTarget,
+          status: "waiting_login",
+          stage_text: "等待在 Google Chrome 窗口完成登录…",
+        };
+      } else {
+        if (webLoginTarget === "extra") {
+          accountList.push({
+            id: "extra_wl",
+            name: webLoginName || "跳转小号",
+            primary: false,
+            enabled: true,
+            has_credential: true,
+            cookie_keys: ["session"],
+          });
+        }
+        data = {
+          session_id: "wl_mock_1",
+          target: webLoginTarget,
+          account_name: webLoginName || (webLoginTarget === "extra" ? "跳转小号" : "主账号"),
+          status: "done",
+          cookie_count: 5,
+          login_user: { uid: "888", nickname: "网页登录用户" },
+        };
+      }
+    } else if (path === "/web-login/capture") {
+      data = {
+        session_id: "wl_mock_1",
+        target: webLoginTarget,
+        status: "verifying",
+        stage_text: "正在立即读取登录状态…",
+      };
+    } else if (path === "/web-login/cancel") {
+      data = { session_id: "wl_mock_1", status: "cancelled" };
     } else if (path === "/qqmusic/qr-login/start") {
       qrPolls = 0;
       data = {};

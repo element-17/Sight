@@ -194,3 +194,100 @@ def accounts_test(platform, account_id):
     result["latency_ms"] = round((time.perf_counter() - t0) * 1000)
     result["account_id"] = account_id
     return _result(result)
+
+
+# ==================== 独立浏览器跳转登录（本机 CDP） ====================
+
+_LOOPBACK_ADDRS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
+
+
+def _is_local_request() -> bool:
+    """限制独立浏览器弹窗登录仅允许本机回环调用，防止局域网访问在服务端主机误弹窗"""
+    addr = (request.remote_addr or "").strip().lower()
+    return not addr or addr in _LOOPBACK_ADDRS
+
+
+@bp.route("/web-login/info")
+def web_login_info():
+    """查询本机浏览器跳转登录能力与各平台登录入口信息"""
+    from app.services.web_login import get_web_login_manager
+
+    info = get_web_login_manager().get_info()
+    is_local = _is_local_request()
+    info["is_local"] = is_local
+    if not is_local:
+        info["available"] = False
+        info["unavailable_reason"] = "网页弹窗登录仅支持本机访问（127.0.0.1 / localhost），远程访问请手动粘贴 Cookie"
+    elif not info.get("available"):
+        info["unavailable_reason"] = "未检测到本机 Chrome / Edge / Chromium 浏览器，请安装后重试或手动粘贴 Cookie"
+    else:
+        info["unavailable_reason"] = ""
+    return _result(info)
+
+
+@bp.route("/web-login/<platform>/start", methods=["POST"])
+def web_login_start(platform):
+    """拉起本机独立浏览器窗口跳转原平台登录页（body: {target?: 'primary'|'extra', name?}）"""
+    if not _is_local_request():
+        return _error(
+            "网页弹窗登录仅支持在本机（127.0.0.1 / localhost）使用，远程访问请手动粘贴 Cookie",
+            http_status=403,
+        )
+    if platform not in CredentialManager.PLATFORMS:
+        return _error(f"未知平台: {platform}", http_status=404)
+
+    body = request.get_json(silent=True) or {}
+    target = str(body.get("target") or "primary").strip().lower()
+    name = str(body.get("name") or "").strip()
+
+    from app.services.web_login import get_web_login_manager
+
+    try:
+        status = get_web_login_manager().start(
+            platform,
+            target=target,
+            account_name=name,
+        )
+        return _result(status)
+    except ValueError as e:
+        return _error(str(e), http_status=400)
+    except Exception as e:
+        return _error(str(e), http_status=500)
+
+
+@bp.route("/web-login/status")
+def web_login_status():
+    """轮询独立浏览器登录会话状态"""
+    from app.services.web_login import get_web_login_manager
+
+    session_id = request.args.get("session_id", "").strip()
+    return _result(get_web_login_manager().get_status(session_id))
+
+
+@bp.route("/web-login/capture", methods=["POST"])
+def web_login_capture():
+    """用户手动触发立即读取当前登录窗口中的平台 Cookie"""
+    if not _is_local_request():
+        return _error("网页弹窗登录仅支持在本机使用", http_status=403)
+    body = request.get_json(silent=True) or {}
+    session_id = str(body.get("session_id") or "").strip()
+
+    from app.services.web_login import get_web_login_manager
+
+    try:
+        return _result(get_web_login_manager().capture_now(session_id))
+    except ValueError as e:
+        return _error(str(e), http_status=400)
+    except Exception as e:
+        return _error(str(e), http_status=500)
+
+
+@bp.route("/web-login/cancel", methods=["POST"])
+def web_login_cancel():
+    """取消当前独立浏览器登录会话并关闭窗口"""
+    body = request.get_json(silent=True) or {}
+    session_id = str(body.get("session_id") or "").strip()
+
+    from app.services.web_login import get_web_login_manager
+
+    return _result(get_web_login_manager().cancel(session_id))

@@ -40,6 +40,11 @@ REST 层是唯一把异常转 JSON 的边界，失败返回 `{"code": -1, "messa
 | POST | `/accounts/<platform>/<account_id>` | 更新账号（主/附加通用），body `{"name"?, "cookie"?, "enabled"?}` 字段可选 |
 | DELETE | `/accounts/<platform>/<account_id>` | 删除附加账号（主账号不可删，可停用或经 `/credentials` 覆盖） |
 | POST | `/accounts/<platform>/<account_id>/test` | 测试账号 Cookie 可用性（真实调用平台接口探测），返回 `ok / warning / error + latency_ms` |
+| GET | `/web-login/info` | 查询本机浏览器跳转登录可用状态（`available / browser_name / is_local / platforms`） |
+| POST | `/web-login/<platform>/start` | 拉起本机独立 Edge/Chrome 隔离窗口跳转原站登录，body `{"target": "primary"\|"extra", "name"?}` |
+| GET | `/web-login/status?session_id=xxx` | 轮询独立浏览器登录状态（`launching / waiting_login / verifying / done / cancelled / error`），成功后自动写入凭证并关窗 |
+| POST | `/web-login/capture` | 手动触发立即读取当前独立登录窗口中的平台 Cookie，body 可选 `{"session_id"?}` |
+| POST | `/web-login/cancel` | 取消独立浏览器登录会话并关闭弹窗，body 可选 `{"session_id"?}` |
 
 ## 关系图谱
 

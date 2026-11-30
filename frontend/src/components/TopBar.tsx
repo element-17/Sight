@@ -93,7 +93,8 @@ export default function TopBar() {
             ) : null}
           </button>
           <button
-            title="配置各平台 Cookie 与多账号池（多账号并行查询加速）"
+            type="button"
+            title="跳转登录或配置各平台账号与多账号池"
             className={cx("btn")}
             onClick={() => {
               openAccountModal(platform?.id || "");

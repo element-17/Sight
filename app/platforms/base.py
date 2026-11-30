@@ -109,7 +109,9 @@ class BasePlatformAdapter(ABC):
         self.account_id = account_id
 
     def _load_cookies(self) -> dict:
-        """加载本实例绑定账号的 Cookie（子类的 Cookie 读取统一走这里）"""
+        """加载本实例绑定账号的 Cookie（优先显式注入的 credentials，其次按 account_id 读持久化文件）"""
+        if self.credentials:
+            return dict(self.credentials)
         from app.credentials import CredentialManager
         return CredentialManager.load_cookies(self.platform_id, getattr(self, "account_id", None))
 

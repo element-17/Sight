@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import { LogBuffer, useLogs } from "../../src/hooks/useLogs";
+import CookieModal from "../../src/components/CookieModal";
 import QrLoginModal from "../../src/components/QrLoginModal";
 import DetailModal from "../../src/components/DetailModal";
 import Modal from "../../src/components/ui/Modal";
@@ -149,5 +150,84 @@ describe("component lifetimes", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(b).toHaveBeenCalledTimes(1);
     expect(a).not.toHaveBeenCalled();
+  });
+  it("completes browser web-login in CookieModal, refreshes status and cancels on close", async () => {
+    let statusCalls = 0;
+    const fetch = vi.fn((url: string) => {
+      if (url.includes("/credentials/")) {
+        return Promise.resolve(
+          ok({
+            has_credential: statusCalls >= 2,
+            cookie_keys: statusCalls >= 2 ? ["SESSDATA", "DedeUserID"] : [],
+          }),
+        );
+      }
+      if (url.includes("/accounts/")) {
+        return Promise.resolve(ok({ accounts: [], pool_size: statusCalls >= 2 ? 1 : 0 }));
+      }
+      if (url.includes("/web-login/info")) {
+        return Promise.resolve(
+          ok({ available: true, browser_name: "Google Chrome", is_local: true }),
+        );
+      }
+      if (url.includes("/web-login/bilibili/start")) {
+        return Promise.resolve(
+          ok({
+            session_id: "sess_bili_1",
+            platform: "bilibili",
+            target: "primary",
+            status: "waiting_login",
+            stage_text: "等待在 Google Chrome 窗口完成登录…",
+            hint: "扫码登录完成后自动返回",
+          }),
+        );
+      }
+      if (url.includes("/web-login/status")) {
+        statusCalls += 1;
+        return Promise.resolve(
+          ok(
+            statusCalls === 1
+              ? {
+                  session_id: "sess_bili_1",
+                  target: "primary",
+                  status: "waiting_login",
+                  stage_text: "等待在 Google Chrome 窗口完成登录…",
+                }
+              : {
+                  session_id: "sess_bili_1",
+                  target: "primary",
+                  status: "done",
+                  cookie_count: 6,
+                  login_user: { uid: "42", nickname: "测试B站用户" },
+                },
+          ),
+        );
+      }
+      if (url.includes("/platforms")) {
+        return Promise.resolve(ok([]));
+      }
+      return Promise.resolve(ok({}));
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    const onClose = vi.fn();
+    const onSaved = vi.fn();
+    const rendered = render(
+      <CookieModal open platform="bilibili" onClose={onClose} onSaved={onSaved} />,
+    );
+
+    const jumpBtn = await screen.findByRole("button", { name: "跳转 哔哩哔哩 登录" });
+    fireEvent.click(jumpBtn);
+
+    await screen.findByText(/等待在 Google Chrome 窗口完成登录/);
+    // 第一次切回窗口：拉取到 waiting_login
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(statusCalls).toBe(1));
+    // 第二次切回窗口：拉取到 done 并刷新凭证状态
+    fireEvent(window, new Event("focus"));
+    await screen.findByText(/主账号登录成功：测试B站用户（已同步 6 个 Cookie）/);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+
+    rendered.unmount();
   });
 });
