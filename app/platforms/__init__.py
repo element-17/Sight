@@ -27,32 +27,44 @@ def _factory_for(platform_id: str) -> Optional[Callable]:
     factory = None
     if platform_id == "netease":
         from app.platforms.netease.adapter import NeteaseAdapter
-        factory = lambda account_id=None: NeteaseAdapter(account_id=account_id)
+        factory = lambda account_id=None, credentials=None: NeteaseAdapter(credentials=credentials, account_id=account_id)
     elif platform_id == "bilibili":
         from app.platforms.bilibili.adapter import BilibiliAdapter
-        factory = lambda account_id=None: BilibiliAdapter(account_id=account_id)
+        factory = lambda account_id=None, credentials=None: BilibiliAdapter(credentials=credentials, account_id=account_id)
     elif platform_id == "douyin":
         from app.platforms.douyin.adapter import DouyinAdapter
-        factory = lambda account_id=None: DouyinAdapter(account_id=account_id)
+        factory = lambda account_id=None, credentials=None: DouyinAdapter(credentials=credentials, account_id=account_id)
     elif platform_id == "qqmusic":
         from app.platforms.qqmusic.adapter import QQMusicAdapter
-        factory = lambda account_id=None: QQMusicAdapter(account_id=account_id)
+        factory = lambda account_id=None, credentials=None: QQMusicAdapter(credentials=credentials, account_id=account_id)
     elif platform_id == "weibo":
         from app.platforms.weibo.adapter import WeiboAdapter
-        factory = lambda account_id=None: WeiboAdapter(account_id=account_id)
+        factory = lambda account_id=None, credentials=None: WeiboAdapter(credentials=credentials, account_id=account_id)
     elif platform_id == "genshin":
         from app.platforms.genshin.adapter import GenshinAdapter
-        factory = lambda account_id=None: GenshinAdapter(account_id=account_id)
+        factory = lambda account_id=None, credentials=None: GenshinAdapter(credentials=credentials, account_id=account_id)
     elif platform_id == "xhs":
         from app.platforms.xhs.adapter import XhsAdapter
-        factory = lambda account_id=None: XhsAdapter(account_id=account_id)
+        factory = lambda account_id=None, credentials=None: XhsAdapter(credentials=credentials, account_id=account_id)
     elif platform_id == "github":
         from app.platforms.github.adapter import GitHubAdapter
-        factory = lambda account_id=None: GitHubAdapter(account_id=account_id)
+        factory = lambda account_id=None, credentials=None: GitHubAdapter(credentials=credentials, account_id=account_id)
 
     if factory:
         _FACTORIES[platform_id] = factory
     return factory
+
+
+def create_adapter(
+    platform_id: str,
+    credentials: dict = None,
+    account_id: str = None,
+) -> Optional["BasePlatformAdapter"]:
+    """构造独立的一次性适配器实例（不进入全局池，适用于登录凭证预校验等隔离场景）"""
+    factory = _factory_for(platform_id)
+    if factory is None:
+        return None
+    return factory(account_id=account_id, credentials=credentials)
 
 
 # 平台账号池注册表

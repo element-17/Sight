@@ -243,6 +243,43 @@ export interface QrStatus {
   error?: string;
   follow_data?: { count?: number; follows?: User[]; all_text_lines?: string[] };
 }
+export interface WebLoginPlatformInfo {
+  login_url: string;
+  hint: string;
+}
+export interface WebLoginInfo {
+  available: boolean;
+  browser_name: string;
+  is_local?: boolean;
+  unavailable_reason?: string;
+  platforms?: Record<string, WebLoginPlatformInfo>;
+}
+export type WebLoginPhase =
+  | "idle"
+  | "launching"
+  | "waiting_login"
+  | "verifying"
+  | "done"
+  | "cancelled"
+  | "error";
+export interface WebLoginStatus {
+  session_id: string;
+  platform?: string;
+  platform_name?: string;
+  target?: "primary" | "extra";
+  account_name?: string;
+  account_id?: string;
+  status: WebLoginPhase;
+  stage_text?: string;
+  hint?: string;
+  browser_name?: string;
+  login_url?: string;
+  elapsed_seconds?: number;
+  cookie_count?: number;
+  login_user?: { uid?: string; nickname?: string; avatarUrl?: string } | null;
+  warning?: string;
+  error?: string;
+}
 export interface CacheStats {
   adapters_dropped?: number;
   cleared?: Record<string, number>;

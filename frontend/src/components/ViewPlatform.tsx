@@ -5,6 +5,7 @@ import { PLATFORM_MAP } from "../platforms";
 import {
   clearPlatformCache,
   loadPlatform,
+  openAccountModal,
   openQrLogin,
   useAppStore,
 } from "../store";
@@ -120,17 +121,30 @@ export default function ViewPlatform({
             <div className={cx("empty-title")}>{"数据加载失败"}</div>
             <div className={cx("error-msg")}>{d.error}</div>
             <div className={cx("error-hint")}>
-              {"可能触发了平台反爬限制，稍后重试通常可以恢复"}
+              {"可能未登录、Cookie 已失效或触发平台反爬限制，可重新登录或稍后重试"}
             </div>
-            <button
-              className={cx("btn btn-primary")}
-              onClick={() => {
-                loadPlatform(state.view, { force: true });
-              }}
-            >
-              <Icon name="refresh" size={13}></Icon>
-              {" 重试 "}
-            </button>
+            <div className={cx("error-actions")}>
+              <button
+                type="button"
+                className={cx("btn")}
+                onClick={() => {
+                  openAccountModal(state.view);
+                }}
+              >
+                <Icon name="external" size={13}></Icon>
+                {" 跳转登录 / 配置账号 "}
+              </button>
+              <button
+                type="button"
+                className={cx("btn btn-primary")}
+                onClick={() => {
+                  loadPlatform(state.view, { force: true });
+                }}
+              >
+                <Icon name="refresh" size={13}></Icon>
+                {" 重试 "}
+              </button>
+            </div>
           </div>
         ) : (
           <Fragment>

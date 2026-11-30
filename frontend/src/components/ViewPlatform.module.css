@@ -33,6 +33,13 @@
   color: var(--text-3);
 }
 
+.error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
 .error-card .btn {
   margin-top: 8px;
 }
