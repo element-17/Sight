@@ -16,6 +16,7 @@ export function GraphToolbar({ scope }: { scope: GraphScope }) {
     graphName,
     saving,
     expandLimit,
+    expandBigV,
     viewFilter,
     layoutMode,
     frozen,
@@ -35,6 +36,7 @@ export function GraphToolbar({ scope }: { scope: GraphScope }) {
     togglePlatform,
     startEditKeyword,
     setExpandLimit,
+    setExpandBigV,
     toggleFreeze,
     relayout,
     exportPng,
@@ -59,6 +61,22 @@ export function GraphToolbar({ scope }: { scope: GraphScope }) {
   const paramsWrapRef = useRef<HTMLDivElement>(null);
   const canvasBarRef = useRef<HTMLDivElement>(null);
   const paramsPanelId = useId();
+  const bigVSwitchId = useId();
+
+  // 不支持原生 <input type="checkbox" switch> 时按需加载官方 polyfill
+  useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      typeof HTMLInputElement !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      !("switch" in HTMLInputElement.prototype)
+    ) {
+      void import("input-switch-polyfill/input-switch-polyfill.css").catch(
+        () => {},
+      );
+      void import("input-switch-polyfill").catch(() => {});
+    }
+  }, []);
 
   useEffect(() => {
     if (editingPlatform)
@@ -601,13 +619,35 @@ export function GraphToolbar({ scope }: { scope: GraphScope }) {
             ) : null}
             {remark.busy ? "重新标记中…" : "重新标记"}
           </button>
+          <label
+            htmlFor={bigVSwitchId}
+            title={
+              expandBigV
+                ? "已开启：一键展开与框选展开都会包含粉丝≥1000或认证大V节点"
+                : "已关闭：一键展开与框选展开自动跳过粉丝≥1000或认证大V节点（点击开启）"
+            }
+            className={cx("vg-switch-chip", { on: expandBigV })}
+          >
+            <span>{"展开大V"}</span>
+            <input
+              id={bigVSwitchId}
+              type="checkbox"
+              checked={expandBigV}
+              {...({ switch: "" } as Record<string, string>)}
+              className={cx("vg-switch-input")}
+              onChange={(event) => {
+                setExpandBigV(event.currentTarget.checked);
+              }}
+            ></input>
+          </label>
           <button
             type="button"
             disabled={!nodeCount}
             title={
-              viewFilter === "all"
-                ? "对当前图所有用户节点展开关注+粉丝（每人每方向限 20 人）；执行中再点可追加其他节点/平台"
-                : "对当前筛选视图下的用户节点展开关注+粉丝（每人每方向限 20 人）"
+              (viewFilter === "all"
+                ? "对当前图用户节点展开关注+粉丝（每人每方向限 20 人）；执行中再点可追加其他节点/平台"
+                : "对当前筛选视图下的用户节点展开关注+粉丝（每人每方向限 20 人）") +
+              (expandBigV ? " · 当前包含大V节点" : " · 当前跳过大V节点")
             }
             className={cx("btn btn-sm", { "btn-primary": !bulk.busy })}
             onClick={() => {

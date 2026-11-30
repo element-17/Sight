@@ -420,3 +420,60 @@ test("graph interrupt current tasks aborts running face scan and search", async 
   await expect(page.getByText("已中断跨平台搜索", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "生成关系图", exact: true })).toBeEnabled();
 });
+test("graph expand big-V switch toggles whether celebrity nodes are expanded", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const enqueuedUids: string[][] = [];
+  await page.route("**/api/graph/saved/1", (route) =>
+    route.fulfill({
+      json: {
+        code: 200,
+        data: {
+          id: 1,
+          name: "含大V图谱",
+          keyword: "示例",
+          data: {
+            keyword: "示例",
+            platforms: ["netease", "bilibili"],
+            nodes: [
+              { id: "keyword", platform: "keyword", uid: "", nickname: "示例" },
+              { id: "netease:1", platform: "netease", uid: "1", nickname: "普通号", fans: 50 },
+              { id: "bilibili:99", platform: "bilibili", uid: "99", nickname: "百万大V", fans: 1200000, verified: true },
+            ],
+            edges: [
+              { source: "keyword", target: "netease:1", relation: "hit" },
+              { source: "keyword", target: "bilibili:99", relation: "hit" },
+            ],
+          },
+        },
+      },
+    }),
+  );
+  await page.route("**/api/graph/expand/enqueue", async (route) => {
+    const body = route.request().postDataJSON() as { items?: Array<{ uid: string }> };
+    enqueuedUids.push((body.items || []).map((i) => i.uid));
+    await route.fallback();
+  });
+
+  await page.goto("/#/graph");
+  await expect(page.locator("canvas")).toBeVisible();
+
+  const toggle = page.getByLabel("展开大V", { exact: true });
+  await expect(toggle).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+
+  // 默认关闭：一键展开跳过大V（只含 uid "1"）
+  await page.getByRole("button", { name: "一键展开", exact: true }).click();
+  await expect(page.getByText(/全图展开完成/)).toBeVisible();
+  expect(enqueuedUids[0]).toEqual(["1"]);
+
+  // 开启「展开大V」开关后：再次一键展开会把大V（uid "99"）入队（同时也会展开首轮新增的普通邻居 "4"）
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await page.getByRole("button", { name: "一键展开", exact: true }).click();
+  await expect(page.getByText(/全图展开完成/)).toBeVisible();
+  expect(enqueuedUids[1]).toContain("99");
+  expect(errors).toEqual([]);
+});

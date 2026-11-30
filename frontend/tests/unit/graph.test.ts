@@ -431,4 +431,71 @@ describe("graph data and persistence", () => {
     expect(c.selectedFaces).toHaveLength(1);
     c.dispose();
   });
+  it("toggles expanding big-V nodes in bulkExpand and expandSelectedNodes with localStorage persistence", async () => {
+    const enqueuedPayloads: Array<Array<{ platform: string; uid: string }>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url === "/api/graph/expand/enqueue") {
+          const body = JSON.parse(String(init?.body || "{}"));
+          enqueuedPayloads.push(body.items || []);
+          return Promise.resolve(
+            ok({
+              queued: (body.items || []).length,
+              duplicates: 0,
+              rejected: 0,
+              task_ids: (body.items || []).map((_: unknown, idx: number) => idx + 1),
+              paused: [],
+            }),
+          );
+        }
+        if (url.includes("/graph/expand/results")) {
+          return Promise.resolve(ok({ results: [], cursor: 0, pending: 0, paused: [] }));
+        }
+        return Promise.resolve(ok(url.includes("/saved") ? [] : { id: 1 }));
+      }),
+    );
+
+    const c = new GraphController();
+    c.result = {
+      keyword: "test",
+      platforms: ["netease", "bilibili"],
+      nodes: [
+        node("keyword", "test"),
+        { ...node("netease", "1", "NormalUser"), fans: 80 },
+        { ...node("bilibili", "2", "BigVUser"), fans: 50000, verified: true },
+      ],
+      edges: [
+        { source: "keyword", target: "netease:1", relation: "hit" },
+        { source: "keyword", target: "bilibili:2", relation: "hit" },
+      ],
+    };
+
+    // 默认关闭展开大V：一键展开只入队普通用户
+    expect(c.expandBigV).toBe(false);
+    await c.bulkExpand();
+    c.stopQueuePolling();
+    c.bulk.busy = false;
+    expect(enqueuedPayloads[0]?.map((x) => x.uid)).toEqual(["1"]);
+
+    // 关闭状态下框选仅大V节点时应提示跳过
+    c.setSelectedNodes(["bilibili:2"]);
+    await c.expandSelectedNodes();
+    expect(enqueuedPayloads).toHaveLength(1);
+    expect(c.bulkMsg).toContain("大V/认证账号");
+
+    // 开启展开大V开关并持久化后：一键展开与框选展开均包含大V
+    c.setExpandBigV(true);
+    expect(localStorage.getItem(c.EXPAND_BIG_V_KEY)).toBe("1");
+    await c.expandSelectedNodes();
+    c.stopQueuePolling();
+    c.bulk.busy = false;
+    expect(enqueuedPayloads[1]?.map((x) => x.uid)).toEqual(["2"]);
+
+    // 新控制器实例能恢复持久化开关状态
+    const c2 = new GraphController();
+    expect(c2.expandBigV).toBe(true);
+    c2.dispose();
+    c.dispose();
+  });
 });

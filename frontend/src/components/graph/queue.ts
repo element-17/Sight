@@ -72,17 +72,22 @@ export function intercheckSkipList(this: GraphController, platform: string) {
 
 export async function bulkExpand(this: GraphController) {
   const version = this.version;
-  const targets = this.visibleUserNodes().filter(
+  const candidates = this.visibleUserNodes().filter(
     (n) =>
       this.SOCIAL_SUPPORT[n.platform] &&
-      !this.isIrrelevant(n) && // 大V/公众账号灰化节点不参与一键展开（仍可点开单独展开）
       !this.expandBusyIds.has(`${n.platform}:${n.uid}`) && // 该节点已有单独任务在队列，跳过避免重复拉取
       !this.expandedKeys.has(`${n.platform}:${n.uid}:follows`),
   );
+  const targets = this.expandBigV
+    ? candidates
+    : candidates.filter((n) => !this.isIrrelevant(n));
+  const skippedBigV = candidates.length - targets.length;
   if (!targets.length) {
     this.bulkMsg = this.bulk.busy
       ? "当前视图没有新增可展开的节点（其余平台队列仍在执行，互不影响）"
-      : "没有可展开的节点（当前视图下所有可查用户都已展开，或平台不支持）";
+      : skippedBigV > 0
+        ? `没有可展开的普通节点（已跳过 ${skippedBigV} 个大V/认证节点，开启「展开大V」开关后可一并展开）`
+        : "没有可展开的节点（当前视图下所有可查用户都已展开，或平台不支持）";
     return;
   }
   const wasBusy = this.bulk.busy;
@@ -138,7 +143,7 @@ export async function bulkExpand(this: GraphController) {
       stats.rejected,
     );
   this.bulkMsg = stats.queued
-    ? `已入队 ${stats.queued} 个展开任务（每个关注+粉丝各 20 人），各平台队列并行执行…`
+    ? `已入队 ${stats.queued} 个展开任务（每个关注+粉丝各 20 人${this.expandBigV ? "，含大V" : skippedBigV > 0 ? `，已跳过 ${skippedBigV} 个大V` : ""}），各平台队列并行执行…`
     : "所选节点均已在队列中，等待执行结果";
   this.startQueuePolling();
 }
@@ -148,13 +153,20 @@ export async function expandSelectedNodes(this: GraphController) {
   if (!this.result) return;
   const selected = this.selectedNodes;
   if (!selected.length) return;
-  const targets = selected.filter(
+  const socialTargets = selected.filter(
     (n) =>
       this.SOCIAL_SUPPORT[n.platform] &&
       !this.expandBusyIds.has(`${n.platform}:${n.uid}`),
   );
+  const targets = this.expandBigV
+    ? socialTargets
+    : socialTargets.filter((n) => !this.isIrrelevant(n));
+  const skippedBigV = socialTargets.length - targets.length;
   if (!targets.length) {
-    this.bulkMsg = "所选节点暂不支持社交展开，或均已在展开队列中";
+    this.bulkMsg =
+      skippedBigV > 0
+        ? `所选 ${skippedBigV} 个节点均为大V/认证账号，当前已关闭「展开大V」（开启工具栏开关即可批量展开）`
+        : "所选节点暂不支持社交展开，或均已在展开队列中";
     return;
   }
 
@@ -222,7 +234,7 @@ export async function expandSelectedNodes(this: GraphController) {
       stats.rejected,
     );
   this.bulkMsg = stats.queued
-    ? `已将选中的 ${stats.queued} 个节点加入展开队列（每向 ≤ ${this.expandLimit} 人）…`
+    ? `已将选中的 ${stats.queued} 个节点加入展开队列（每向 ≤ ${this.expandLimit} 人${skippedBigV > 0 ? `，已跳过 ${skippedBigV} 个大V` : ""}）…`
     : "所选节点均已在队列中，等待执行结果";
   this.startQueuePolling();
 }

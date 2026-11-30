@@ -122,6 +122,8 @@ export class GraphController {
   );
   EXPAND_LIMIT_KEY = "graph_expand_limit";
   expandLimit = this.loadExpandLimit();
+  EXPAND_BIG_V_KEY = "graph_expand_big_v";
+  expandBigV = this.loadExpandBigV();
   ACCENT = "#3565e0";
   SAME_COLOR = "#d5372f";
   MUTUAL_COLOR = "#1e9e55"; // 互相关注：绿色实线
@@ -476,6 +478,21 @@ export class GraphController {
     this.expandLimit = n;
     try {
       localStorage.setItem(this.EXPAND_LIMIT_KEY, String(n));
+    } catch {
+      /* 忽略 */
+    }
+  }
+  loadExpandBigV() {
+    try {
+      return localStorage.getItem(this.EXPAND_BIG_V_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+  setExpandBigV(v: boolean) {
+    this.expandBigV = !!v;
+    try {
+      localStorage.setItem(this.EXPAND_BIG_V_KEY, this.expandBigV ? "1" : "0");
     } catch {
       /* 忽略 */
     }
@@ -1441,6 +1458,7 @@ export class GraphController {
       manualMsg: this.manualMsg,
       cookieModal: this.cookieModal,
       expandLimit: this.expandLimit,
+      expandBigV: this.expandBigV,
       expandBusyIds: this.expandBusyIds,
       faceMatchBusyIds: this.faceMatchBusyIds,
       faceScanBusyIds: this.faceScanBusyIds,

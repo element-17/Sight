@@ -5,6 +5,9 @@ import react from "@vitejs/plugin-react";
 // 开发模式下 5173 端口把 /api 代理到 Flask 5001。
 export default defineConfig({
   plugins: [react()],
+  optimizeDeps: {
+    exclude: ["input-switch-polyfill"],
+  },
   server: {
     port: 5173,
     proxy: {

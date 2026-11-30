@@ -22,6 +22,8 @@ export function createGraphScope(
     ) => controller.run(() => controller.startEditKeyword(...args)),
     setExpandLimit: (...args: Parameters<GraphController["setExpandLimit"]>) =>
       controller.run(() => controller.setExpandLimit(...args)),
+    setExpandBigV: (...args: Parameters<GraphController["setExpandBigV"]>) =>
+      controller.run(() => controller.setExpandBigV(...args)),
     toggleFreeze: (...args: Parameters<GraphController["toggleFreeze"]>) =>
       controller.run(() => controller.toggleFreeze(...args)),
     relayout: (...args: Parameters<GraphController["relayout"]>) =>

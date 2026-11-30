@@ -47,6 +47,7 @@ export function GraphCanvas({
     nodeCount,
     selectedCount,
     selectedSocialCount,
+    expandBigV,
     bulk,
     faceBatch,
     remark,
@@ -405,7 +406,7 @@ export function GraphCanvas({
             disabled={!selectedSocialCount}
             title={
               selectedSocialCount
-                ? `展开所选 ${selectedSocialCount} 个支持社交关系的节点的关注与粉丝`
+                ? `展开所选 ${selectedSocialCount} 个支持社交关系的节点的关注与粉丝（${expandBigV ? "含大V节点" : "跳过大V节点"}）`
                 : "所选节点均不支持社交展开"
             }
             className={cx("btn btn-sm btn-primary")}
