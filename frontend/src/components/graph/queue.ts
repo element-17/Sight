@@ -31,6 +31,7 @@ export async function expandSocial(
     this.expandMsgs[nid] = "该用户的关注/粉丝已全部展开完毕";
     return;
   }
+  this.abortNotice = "";
   const stats = await this.enqueueExpandTasks([
     {
       platform: n.platform,
@@ -96,6 +97,7 @@ export async function bulkExpand(this: GraphController) {
     this.bulk.failReasons = new Map();
     this.bulk.ids = new Set();
   }
+  this.abortNotice = "";
   this.bulkMsg = `正在把 ${targets.length} 个节点加入展开队列…`;
   const stats = await this.enqueueExpandTasks(
     targets.map((n) => ({
@@ -113,7 +115,7 @@ export async function bulkExpand(this: GraphController) {
       intercheck_follow_limit: 30,
     })),
   );
-  if (!this.isCurrent(version)) return;
+  if (!this.isCurrent(version) || this.bulk.stop) return;
   if (!stats.queued && !stats.duplicates && !wasBusy) {
     const pausedText = (stats.paused || [])
       .map(
@@ -141,12 +143,112 @@ export async function bulkExpand(this: GraphController) {
   this.startQueuePolling();
 }
 
-export function stopBulk(this: GraphController) {
+export async function expandSelectedNodes(this: GraphController) {
+  const version = this.version;
+  if (!this.result) return;
+  const selected = this.selectedNodes;
+  if (!selected.length) return;
+  const targets = selected.filter(
+    (n) =>
+      this.SOCIAL_SUPPORT[n.platform] &&
+      !this.expandBusyIds.has(`${n.platform}:${n.uid}`),
+  );
+  if (!targets.length) {
+    this.bulkMsg = "所选节点暂不支持社交展开，或均已在展开队列中";
+    return;
+  }
+
+  const items: ExpandItem[] = [];
+  for (const n of targets) {
+    const p0 = this.progOf(n);
+    const wantFollows = p0.followsLoaded === 0 || p0.followsMore;
+    const wantFollowers = p0.followersLoaded === 0 || p0.followersMore;
+    if (!wantFollows && !wantFollowers) continue;
+    items.push({
+      platform: n.platform,
+      uid: n.uid,
+      nickname: n.nickname,
+      follows_limit: wantFollows ? this.expandLimit : 0,
+      followers_limit: wantFollowers ? this.expandLimit : 0,
+      follows_skip: wantFollows ? p0.followsLoaded : 0,
+      followers_skip: wantFollowers ? p0.followersLoaded : 0,
+      known_ids: this.result!.nodes
+        .filter((x) => x.platform === n.platform)
+        .map((x) => x.id),
+      intercheck_skip: this.intercheckSkipList(n.platform),
+      intercheck_extra: [...this.adjacentSamePlatformUids(n)],
+      intercheck_limit: 8,
+      intercheck_follow_limit: 30,
+    });
+  }
+  if (!items.length) {
+    this.bulkMsg = "所选节点的关注/粉丝均已全部展开完毕";
+    return;
+  }
+
+  const wasBusy = this.bulk.busy;
+  if (!wasBusy) {
+    this.bulk.stop = false;
+    this.bulk.done = 0;
+    this.bulk.total = 0;
+    this.bulk.addNodes = 0;
+    this.bulk.addEdges = 0;
+    this.bulk.icHits = 0;
+    this.bulk.failed = 0;
+    this.bulk.failReasons = new Map();
+    this.bulk.ids = new Set();
+  }
+  this.abortNotice = "";
+  this.bulkMsg = `正在把选中的 ${items.length} 个节点加入展开队列…`;
+  const stats = await this.enqueueExpandTasks(items);
+  if (!this.isCurrent(version) || this.bulk.stop) return;
+  if (!stats.queued && !stats.duplicates && !wasBusy) {
+    const pausedText = (stats.paused || [])
+      .map(
+        (p) => `${PLATFORM_MAP[p.platform]?.name || p.platform}：${p.reason}`,
+      )
+      .join("；");
+    this.bulkMsg = `选中节点入队失败${stats.rejected ? `（${stats.rejected} 个被拒绝）` : ""}${pausedText ? ` · ${pausedText}` : ""}`;
+    return;
+  }
+  this.bulk.busy = true;
+  this.bulk.total += stats.queued + stats.duplicates + stats.rejected;
+  this.bulk.done += stats.duplicates + stats.rejected;
+  for (const id of stats.task_ids || []) this.bulk.ids.add(id);
+  this.bulk.failed += stats.rejected;
+  if (stats.rejected)
+    this.bulk.failReasons.set(
+      "入队被拒（预算超限/队列满/队列暂停/平台不可用）",
+      stats.rejected,
+    );
+  this.bulkMsg = stats.queued
+    ? `已将选中的 ${stats.queued} 个节点加入展开队列（每向 ≤ ${this.expandLimit} 人）…`
+    : "所选节点均已在队列中，等待执行结果";
+  this.startQueuePolling();
+}
+
+export function stopBulk(this: GraphController, quiet = false) {
+  const hadBulk = this.bulk.busy;
+  const hadSingle = this.expandBusyIds.size > 0;
+  const hadPoll = this.queuePoll.active;
+  if (!hadBulk && !hadSingle && !hadPoll) return false;
+
   this.bulk.stop = true;
   const gid = useAppStore.getState().activeGraphId;
-  if (gid != null)
+  if (gid != null) {
     api.post("/graph/expand/stop", { graph_id: gid }).catch(() => {});
-  this.bulkMsg = "正在停止队列中的剩余任务…";
+  }
+  this.stopQueuePolling();
+  for (const nid of this.expandBusyIds) {
+    this.expandMsgs[nid] = "已中断当前展开任务";
+  }
+  this.expandBusyIds.clear();
+  if (hadBulk) {
+    this.finalizeBulk();
+  } else if (!quiet) {
+    this.bulkMsg = "已中断当前展开队列任务";
+  }
+  return true;
 }
 
 export async function ensureGraphId(this: GraphController) {

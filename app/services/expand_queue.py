@@ -58,7 +58,8 @@ class PlatformQueue:
         self._paused = False
         self._pause_reason = ""
         self._consecutive_fail = 0
-        self._in_flight: dict[int, ExpandTask] = {}  # task_id -> task（执行中，stop 不取消）
+        self._in_flight: dict[int, ExpandTask] = {}  # task_id -> task（执行中）
+        self._task_cancel: dict[int, threading.Event] = {}  # task_id -> 协作中断标志
         # task_id -> {方向: 账号标签集合}，方向为 follows/followers/intercheck
         # （队列面板"哪个账号在展开哪个用户的哪个方向"）
         self._task_accounts: dict[int, dict[str, set[str]]] = {}
@@ -123,8 +124,8 @@ class PlatformQueue:
         self._ensure_workers()
         return True
 
-    def cancel_pending(self, predicate, reason: str = "用户停止") -> int:
-        """按条件移除排队中的任务并标记 cancelled；执行中的不动"""
+    def cancel_pending(self, predicate, reason: str = "用户中断") -> int:
+        """按条件移除排队中的任务并标记 cancelled"""
         removed = []
         with self._lock:
             kept = deque()
@@ -140,6 +141,18 @@ class PlatformQueue:
             except Exception as e:
                 print(f"[ExpandQueue] 任务 {t.id} 取消状态落库失败: {e}")
         return len(removed)
+
+    def cancel_in_flight(self, predicate) -> int:
+        """按条件向执行中的任务发送协作中断信号"""
+        signalled = 0
+        with self._lock:
+            for tid, task in self._in_flight.items():
+                if predicate(task):
+                    ev = self._task_cancel.get(tid)
+                    if ev is not None and not ev.is_set():
+                        ev.set()
+                        signalled += 1
+        return signalled
 
     def resume(self):
         """解除熔断暂停，重置失败计数"""
@@ -176,8 +189,11 @@ class PlatformQueue:
                 self._wake.clear()
                 continue
             self._running += 1
-            self._in_flight[task.id] = task
-            acc_map = self._task_accounts.setdefault(task.id, {})
+            cancel_ev = threading.Event()
+            with self._lock:
+                self._in_flight[task.id] = task
+                self._task_cancel[task.id] = cancel_ev
+                acc_map = self._task_accounts.setdefault(task.id, {})
 
             def account_sink(name: str, label: str, _m=acc_map):
                 _m.setdefault(name, set()).add(label)
@@ -187,18 +203,37 @@ class PlatformQueue:
             except Exception as e:
                 print(f"[ExpandQueue] 任务 {task.id} running 状态落库失败: {e}")
             try:
-                payload = expand_social(task.params, account_sink=account_sink)
-                self._finish(task, payload)
+                payload = expand_social(
+                    task.params,
+                    account_sink=account_sink,
+                    cancel_check=cancel_ev.is_set,
+                )
+                self._finish(task, payload, cancelled=cancel_ev.is_set())
             except Exception as e:
-                self._finish(task, None, error=str(e))
+                self._finish(task, None, error=str(e), cancelled=cancel_ev.is_set())
             finally:
                 self._running -= 1
-                self._in_flight.pop(task.id, None)
-                self._task_accounts.pop(task.id, None)
-                time.sleep(self.interval)
+                with self._lock:
+                    self._in_flight.pop(task.id, None)
+                    self._task_cancel.pop(task.id, None)
+                    self._task_accounts.pop(task.id, None)
+                if not cancel_ev.is_set():
+                    time.sleep(self.interval)
 
-    def _finish(self, task: ExpandTask, payload: dict | None, error: str = None):
-        """任务收尾：结果落库 + 熔断计数。既无数据又带错误视为一次失败。"""
+    def _finish(
+        self,
+        task: ExpandTask,
+        payload: dict | None,
+        error: str = None,
+        cancelled: bool = False,
+    ):
+        """任务收尾：结果落库 + 熔断计数。用户主动中断不计入熔断。"""
+        if cancelled or (payload is not None and payload.get("cancelled")):
+            try:
+                self._store.update_expand_task(task.id, "cancelled", error="用户中断")
+            except Exception as e:
+                print(f"[ExpandQueue] 任务 {task.id} 中断状态落库失败: {e}")
+            return
         failed = error is not None
         if payload is not None and not failed:
             empty = (
@@ -359,15 +394,27 @@ class ExpandQueueManager:
 
     # ==================== 控制 / 查询 ====================
 
-    def stop(self, graph_id, platform: str = None) -> int:
-        """停止某图谱（可限平台）的排队任务；执行中的任务照常完成"""
+    def stop(
+        self,
+        graph_id=None,
+        platform: str = None,
+        uid: str = None,
+    ) -> int:
+        """停止某图谱（graph_id=None 表示全部图谱，可限平台/uid）的排队任务并协作中断执行中任务"""
+        def _match(t: ExpandTask) -> bool:
+            if graph_id is not None and t.graph_id != graph_id:
+                return False
+            if uid and t.uid != uid:
+                return False
+            return True
+
         cancelled = 0
         for pid, q in self._queues.items():
             if platform and pid != platform:
                 continue
-            cancelled += q.cancel_pending(lambda t, g=graph_id: t.graph_id == graph_id)
-        if graph_id is not None:
-            cancelled += self._store.cancel_pending_expand_tasks(graph_id, platform)
+            cancelled += q.cancel_pending(_match)
+            cancelled += q.cancel_in_flight(_match)
+        cancelled += self._store.cancel_pending_expand_tasks(graph_id, platform, uid)
         return cancelled
 
     def resume(self, platform: str = None):

@@ -31,6 +31,7 @@ export default function TerminalPanel() {
     [copyError, setCopyError] = useState(""),
     [unread, setUnread] = useState(0),
     [resuming, setResuming] = useState(""),
+    [stoppingQueue, setStoppingQueue] = useState(false),
     [resumeError, setResumeError] = useState("");
   const logBox = useRef<HTMLDivElement>(null),
     pinned = useRef(true),
@@ -105,6 +106,18 @@ export default function TerminalPanel() {
       if (alive.current) setResumeError("恢复失败：" + errorMessage(e));
     } finally {
       if (alive.current) setResuming("");
+    }
+  }
+  async function stopAllQueues() {
+    setStoppingQueue(true);
+    try {
+      await api.post("/graph/expand/stop", { all: true });
+      await refreshQueues();
+      if (alive.current) setResumeError("");
+    } catch (e) {
+      if (alive.current) setResumeError("中断队列失败：" + errorMessage(e));
+    } finally {
+      if (alive.current) setStoppingQueue(false);
     }
   }
   function queueState(q: QueueStatus) {
@@ -289,18 +302,35 @@ export default function TerminalPanel() {
                     {summary.paused}
                   </b>
                 </span>
-                {summary.paused > 0 ? (
-                  <button
-                    disabled={resuming === "all"}
-                    className={cx("t-btn resume-all")}
-                    onClick={() => {
-                      resumeQueue("");
-                    }}
-                  >
-                    <Icon name="refresh" size={13}></Icon>
-                    {" 全部恢复 "}
-                  </button>
-                ) : null}
+                <div className={cx("queue-summary-actions")}>
+                  {summary.busy > 0 ? (
+                    <button
+                      type="button"
+                      disabled={stoppingQueue}
+                      title="中断所有排队与执行中的展开任务"
+                      className={cx("t-btn stop-all")}
+                      onClick={() => {
+                        void stopAllQueues();
+                      }}
+                    >
+                      <Icon name="square" size={11}></Icon>
+                      {stoppingQueue ? " 中断中… " : " 中断队列 "}
+                    </button>
+                  ) : null}
+                  {summary.paused > 0 ? (
+                    <button
+                      type="button"
+                      disabled={resuming === "all"}
+                      className={cx("t-btn resume-all")}
+                      onClick={() => {
+                        resumeQueue("");
+                      }}
+                    >
+                      <Icon name="refresh" size={13}></Icon>
+                      {" 全部恢复 "}
+                    </button>
+                  ) : null}
+                </div>
               </div>
               {resumeError ? (
                 <div className={cx("log-line lv-error")}>

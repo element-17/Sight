@@ -238,8 +238,33 @@
   color: #f87171;
 }
 
-.resume-all {
+.queue-summary-actions {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stop-all {
+  min-block-size: 26px;
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.stop-all:hover:not(:disabled) {
+  border-color: #f87171;
+  background: rgba(239, 68, 68, 0.24);
+  color: #fecaca;
+}
+
+.stop-all:focus-visible {
+  outline: 2px solid #f87171;
+  outline-offset: 2px;
+}
+
+.resume-all {
+  min-block-size: 26px;
 }
 
 .queue-list {

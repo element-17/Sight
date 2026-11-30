@@ -4,6 +4,7 @@ import CookieModal from "../CookieModal";
 import styles from "../ViewGraph.module.css";
 import type { GraphScope } from "./scope";
 const cx = classNames(styles);
+
 export function GraphFooter({ scope }: { scope: GraphScope }) {
   const {
     result,
@@ -25,38 +26,46 @@ export function GraphFooter({ scope }: { scope: GraphScope }) {
     <>
       {result ? (
         <div className={cx("vg-foot")}>
-          <span>
-            {" 已搜索 "}
-            <b>{result.searched?.length ?? result.platforms.length}</b>
-            {" 个平台 · "}
-            <b>{nodeCount}</b>
-            {" 个用户 · "}
-            <b>{edgeCount}</b>
-            {" 条关系（同名 "}
-            {sameCount}
-            {" · 关注 "}
-            {followsCount}
-            {manualCount ? (
-              <Fragment>
-                {" · 手动同人 "}
-                {manualCount}
-              </Fragment>
-            ) : null}
-            {faceSameCount ? (
-              <Fragment>
-                {" · 面部同人 "}
-                {faceSameCount}
-              </Fragment>
-            ) : null}
-            {coAppearCount ? (
-              <Fragment>
-                {" · 合照同框 "}
-                {coAppearCount}
-              </Fragment>
-            ) : null}
-            {"） "}
+          <div className={cx("vg-foot-stats")}>
+            <span className={cx("vg-foot-pill")}>
+              {"平台 "}
+              <b>{result.searched?.length ?? result.platforms.length}</b>
+            </span>
+            <span className={cx("vg-foot-pill")}>
+              {"用户 "}
+              <b>{nodeCount}</b>
+            </span>
+            <span className={cx("vg-foot-pill")}>
+              {"关系 "}
+              <b>{edgeCount}</b>
+            </span>
+            <span className={cx("vg-foot-detail")}>
+              {"同名 "}
+              {sameCount}
+              {" · 关注 "}
+              {followsCount}
+              {manualCount ? (
+                <Fragment>
+                  {" · 手动同人 "}
+                  {manualCount}
+                </Fragment>
+              ) : null}
+              {faceSameCount ? (
+                <Fragment>
+                  {" · 面部同人 "}
+                  {faceSameCount}
+                </Fragment>
+              ) : null}
+              {coAppearCount ? (
+                <Fragment>
+                  {" · 合照同框 "}
+                  {coAppearCount}
+                </Fragment>
+              ) : null}
+            </span>
             {hiddenCount ? (
               <button
+                type="button"
                 title="把手动隐藏的节点恢复显示"
                 className={cx("vg-restore")}
                 onClick={() => {
@@ -68,9 +77,9 @@ export function GraphFooter({ scope }: { scope: GraphScope }) {
                 {" 个节点，点击还原"}
               </button>
             ) : null}
-          </span>
+          </div>
           <span className={cx("vg-foot-tip")}>
-            {"滚轮缩放 · 拖拽节点/画布 · 点击节点展开社交关系"}
+            {"滚轮缩放 · 拖拽画布/节点 · 长按左键框选多节点 · 点击节点展开关系"}
           </span>
         </div>
       ) : null}

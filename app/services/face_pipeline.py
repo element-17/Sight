@@ -317,6 +317,7 @@ def scan_node_and_match(
     persist_edges: bool = True,
     extractor: Optional[FaceExtractor] = None,
     progress_cb: Optional[ProgressCallback] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> dict[str, Any]:
     """
     全自动一键流水线：
@@ -332,9 +333,30 @@ def scan_node_and_match(
             "本地 CV 运行时未安装（请安装 numpy / opencv-python-headless / onnxruntime）"
         )
 
+    def _is_cancelled() -> bool:
+        return bool(cancel_check and cancel_check())
+
     def _emit(stage: str, extra: Optional[dict[str, Any]] = None) -> None:
-        if progress_cb:
+        if progress_cb and not _is_cancelled():
             progress_cb(stage, extra or {})
+
+    if _is_cancelled():
+        return {
+            "node_id": root,
+            "graph_id": graph_id,
+            "model_ver": ext.model_ver,
+            "backend": FaceGraphService(store).backend_name,
+            "scanned_nodes": 0,
+            "processed_media": 0,
+            "new_faces": 0,
+            "root_faces_count": len(store.list_face_embeddings(node_id=root, model_ver=ext.model_ver)),
+            "candidate_nodes": 0,
+            "candidate_faces": 0,
+            "discovered_edges": [],
+            "node_reports": [],
+            "cancelled": True,
+            "message": "任务已中断",
+        }
 
     _emit("正在加载本地视觉人脸模型（首次运行将自动下载 ONNX 模型）…")
     prepare_fn = getattr(ext, "prepare", None)
@@ -359,8 +381,12 @@ def scan_node_and_match(
     total_media = 0
     total_faces = 0
     scanned_ids: list[str] = []
+    cancelled = False
 
     for idx, target in enumerate(targets, start=1):
+        if _is_cancelled():
+            cancelled = True
+            break
         tid = target["node_id"]
         tnick = target["nickname"]
         _emit(
@@ -381,6 +407,9 @@ def scan_node_and_match(
             max_images=max_images_per_node,
             include_videos=include_videos,
         )
+        if _is_cancelled():
+            cancelled = True
+            break
         ext_res = svc.extract_node_media(
             tid,
             media_items=media_items,
@@ -388,6 +417,7 @@ def scan_node_and_match(
             skip_existing=not refresh,
             refresh_primary=True,
             auto_match=False,
+            cancel_check=cancel_check,
         )
         total_media += int(ext_res.get("processed_media") or 0)
         total_faces += int(ext_res.get("extracted_faces") or 0)
@@ -407,6 +437,28 @@ def scan_node_and_match(
                 "errors": (ext_res.get("errors") or [])[:5],
             }
         )
+        if ext_res.get("cancelled") or _is_cancelled():
+            cancelled = True
+            break
+
+    if cancelled or _is_cancelled():
+        root_faces = store.list_face_embeddings(node_id=root, model_ver=ext.model_ver)
+        return {
+            "node_id": root,
+            "graph_id": graph_id,
+            "model_ver": ext.model_ver,
+            "backend": svc.backend_name,
+            "scanned_nodes": len(node_reports),
+            "processed_media": total_media,
+            "new_faces": total_faces,
+            "root_faces_count": len(root_faces),
+            "candidate_nodes": 0,
+            "candidate_faces": 0,
+            "discovered_edges": [],
+            "node_reports": node_reports,
+            "cancelled": True,
+            "message": f"任务已中断（已完成 {len(node_reports)}/{total_nodes} 个节点，新提 {total_faces} 张人像）",
+        }
 
     _emit(
         "正在执行人脸特征矩阵比对与关系推理…",
@@ -484,17 +536,301 @@ def scan_node_and_match(
     }
 
 
+def scan_nodes_and_match(
+    store: DataStore,
+    node_ids: Optional[list[str]] = None,
+    *,
+    graph_id: Optional[int] = None,
+    skip_celebrity: bool = True,
+    celebrity_fans_threshold: int = 10000,
+    max_nodes: int = 30,
+    max_images_per_node: int = 8,
+    include_videos: bool = False,
+    fetch_remote: bool = True,
+    refresh: bool = False,
+    same_threshold: float = DEFAULT_SAME_THRESHOLD,
+    coappear_threshold: float = DEFAULT_COAPPEAR_THRESHOLD,
+    persist_edges: bool = True,
+    extractor: Optional[FaceExtractor] = None,
+    progress_cb: Optional[ProgressCallback] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> dict[str, Any]:
+    """
+    批量全自动流水线（面向全图一键扫描或框选多节点批量扫描）：
+    自动加载 ONNX 模型 → 逐节点采集头像/作品并提取人脸特征 → 组内及全图矩阵两两比对并持久化视觉关系边。
+    """
+    ext = extractor or get_face_extractor() or ensure_default_face_extractor()
+    if ext is None:
+        raise ExtractorNotConfiguredError(
+            "本地 CV 运行时未安装（请安装 numpy / opencv-python-headless / onnxruntime）"
+        )
+
+    def _is_cancelled() -> bool:
+        return bool(cancel_check and cancel_check())
+
+    def _emit(stage: str, extra: Optional[dict[str, Any]] = None) -> None:
+        if progress_cb and not _is_cancelled():
+            progress_cb(stage, extra or {})
+
+    if _is_cancelled():
+        return {
+            "node_id": "",
+            "graph_id": graph_id,
+            "model_ver": ext.model_ver,
+            "backend": FaceGraphService(store).backend_name,
+            "scanned_nodes": 0,
+            "processed_media": 0,
+            "new_faces": 0,
+            "root_faces_count": 0,
+            "candidate_nodes": 0,
+            "candidate_faces": 0,
+            "discovered_edges": [],
+            "node_reports": [],
+            "cancelled": True,
+            "message": "任务已中断",
+        }
+
+    _emit("正在加载本地视觉人脸模型（首次运行将自动下载 ONNX 模型）…")
+    prepare_fn = getattr(ext, "prepare", None)
+    if callable(prepare_fn):
+        prepare_fn(progress_cb=lambda msg: _emit(msg))
+
+    # 确定待扫描节点集合：优先调用方显式指定的 node_ids，缺省时按 graph_id 读全图节点
+    raw_ids = list(node_ids or [])
+    if not raw_ids and graph_id is not None:
+        raw_ids = store.get_graph_node_ids(graph_id)
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_ids:
+        nid = str(raw or "").strip()
+        if not nid or ":" not in nid or nid.startswith("keyword:") or nid in seen:
+            continue
+        seen.add(nid)
+        deduped.append(nid)
+
+    ranked: list[tuple[tuple[int, int, int], dict[str, Any]]] = []
+    for order_idx, nid in enumerate(deduped):
+        node = store.get_social_node(nid) or {}
+        fans = int(node.get("fans") or 0)
+        verified = bool(node.get("verified"))
+        if skip_celebrity and (verified or fans >= celebrity_fans_threshold):
+            continue
+        has_faces = 1 if store.get_existing_face_media_hashes(nid, model_ver=ext.model_ver) else 0
+        # 优先扫描未提过脸的账号，其次保留原始相对顺序与粉丝量排序
+        ranked.append(
+            (
+                (has_faces, fans if skip_celebrity else 0, order_idx),
+                {
+                    "node_id": nid,
+                    "nickname": str(node.get("nickname") or nid),
+                },
+            )
+        )
+    ranked.sort(key=lambda pair: pair[0])
+    targets = [item for _, item in ranked[: max(1, int(max_nodes or 30))]]
+
+    if not targets:
+        return {
+            "node_id": "",
+            "graph_id": graph_id,
+            "model_ver": ext.model_ver,
+            "backend": FaceGraphService(store).backend_name,
+            "scanned_nodes": 0,
+            "processed_media": 0,
+            "new_faces": 0,
+            "root_faces_count": 0,
+            "candidate_nodes": 0,
+            "candidate_faces": 0,
+            "discovered_edges": [],
+            "node_reports": [],
+            "message": "没有符合条件的待扫描账号节点",
+        }
+
+    svc = FaceGraphService(store)
+    node_reports: list[dict[str, Any]] = []
+    total_nodes = len(targets)
+    total_media = 0
+    total_faces = 0
+    scanned_ids: list[str] = []
+    cancelled = False
+
+    for idx, target in enumerate(targets, start=1):
+        if _is_cancelled():
+            cancelled = True
+            break
+        tid = target["node_id"]
+        tnick = target["nickname"]
+        _emit(
+            f"正在采集「{tnick}」的头像与作品并提取人像 ({idx}/{total_nodes})…",
+            {
+                "done_nodes": idx - 1,
+                "total_nodes": total_nodes,
+                "current_node": tid,
+                "extracted_faces": total_faces,
+                "processed_media": total_media,
+            },
+        )
+        media_items, warnings = collect_node_media_items(
+            store,
+            tid,
+            fetch_remote=fetch_remote,
+            refresh=refresh,
+            max_images=max_images_per_node,
+            include_videos=include_videos,
+        )
+        if _is_cancelled():
+            cancelled = True
+            break
+        ext_res = svc.extract_node_media(
+            tid,
+            media_items=media_items,
+            extractor=ext,
+            skip_existing=not refresh,
+            refresh_primary=True,
+            auto_match=False,
+            cancel_check=cancel_check,
+        )
+        total_media += int(ext_res.get("processed_media") or 0)
+        total_faces += int(ext_res.get("extracted_faces") or 0)
+        scanned_ids.append(tid)
+        existing_total = len(store.list_face_embeddings(node_id=tid, model_ver=ext.model_ver))
+        node_reports.append(
+            {
+                "node_id": tid,
+                "nickname": tnick,
+                "collected_media": len(media_items),
+                "processed_media": int(ext_res.get("processed_media") or 0),
+                "skipped_media": int(ext_res.get("skipped_media") or 0),
+                "new_faces": int(ext_res.get("extracted_faces") or 0),
+                "total_faces": existing_total,
+                "warnings": warnings,
+                "errors": (ext_res.get("errors") or [])[:5],
+            }
+        )
+        if ext_res.get("cancelled") or _is_cancelled():
+            cancelled = True
+            break
+
+    if cancelled or _is_cancelled():
+        return {
+            "node_id": scanned_ids[0] if len(scanned_ids) == 1 else "",
+            "graph_id": graph_id,
+            "model_ver": ext.model_ver,
+            "backend": svc.backend_name,
+            "scanned_nodes": len(node_reports),
+            "processed_media": total_media,
+            "new_faces": total_faces,
+            "root_faces_count": total_faces,
+            "candidate_nodes": 0,
+            "candidate_faces": 0,
+            "discovered_edges": [],
+            "node_reports": node_reports,
+            "cancelled": True,
+            "message": f"任务已中断（已完成 {len(node_reports)}/{total_nodes} 个节点，新提 {total_faces} 张人像）",
+        }
+
+    _emit(
+        "正在执行批量人脸特征矩阵比对与关系推理…",
+        {
+            "done_nodes": total_nodes,
+            "total_nodes": total_nodes,
+            "extracted_faces": total_faces,
+            "processed_media": total_media,
+        },
+    )
+
+    edge_map: dict[tuple[str, str, str], dict[str, Any]] = {}
+    candidate_nodes = 0
+    candidate_faces = 0
+    message = ""
+
+    # 1. 若在已保存图谱内执行，让本批扫描节点与全图已录入人脸做交叉比对（含组内两两比对）
+    if graph_id is not None:
+        graph_match = svc.match_graph_faces(
+            graph_id,
+            model_ver=ext.model_ver,
+            same_threshold=same_threshold,
+            coappear_threshold=coappear_threshold,
+            persist_edges=persist_edges,
+        )
+        candidate_nodes = int(graph_match.get("nodes_with_faces") or 0)
+        candidate_faces = int(graph_match.get("scanned_faces") or 0)
+        message = str(graph_match.get("message") or "")
+        for e in graph_match.get("discovered_edges") or []:
+            edge_map[(e["source"], e["target"], e["relation"])] = e
+
+    # 2. 兜底/补充：对本批扫描的节点做组内两两比对（覆盖尚未写入 graph_members 的节点）
+    if len(scanned_ids) >= 2:
+        batch_faces = store.list_face_embeddings(
+            node_ids=scanned_ids,
+            model_ver=ext.model_ver,
+            include_blob=True,
+            limit=30000,
+        )
+        distinct_batch = {f["node_id"] for f in batch_faces}
+        candidate_nodes = max(candidate_nodes, len(distinct_batch))
+        candidate_faces = max(candidate_faces, len(batch_faces))
+        if len(distinct_batch) >= 2:
+            extra_edges = svc._compute_pairwise_relations(
+                batch_faces,
+                batch_faces,
+                hop_lookup={},
+                same_threshold=same_threshold,
+                coappear_threshold=coappear_threshold,
+                persist_edges=persist_edges,
+                symmetric_self_compare=True,
+            )
+            for e in extra_edges:
+                key = (e["source"], e["target"], e["relation"])
+                prev = edge_map.get(key)
+                if prev is None or float(e["confidence"]) > float(prev["confidence"]):
+                    edge_map[key] = e
+
+    discovered_edges = sorted(
+        edge_map.values(),
+        key=lambda e: (-float(e["confidence"]), e["source"], e["target"]),
+    )
+
+    return {
+        "node_id": scanned_ids[0] if len(scanned_ids) == 1 else "",
+        "graph_id": graph_id,
+        "model_ver": ext.model_ver,
+        "backend": svc.backend_name,
+        "scanned_nodes": len(node_reports),
+        "processed_media": total_media,
+        "new_faces": total_faces,
+        "root_faces_count": total_faces,
+        "candidate_nodes": candidate_nodes,
+        "candidate_faces": candidate_faces,
+        "discovered_edges": discovered_edges,
+        "node_reports": node_reports,
+        "message": message,
+    }
+
+
 # ==================== 后台异步扫描任务管理器 ====================
 
 
 class FaceScanJobManager:
-    """管理异步全自动扫描任务的内存注册表（保留最近 50 条进度与结果）。"""
+    """管理异步全自动扫描任务的内存注册表（保留最近 50 条进度与结果，支持协作中断）。"""
 
     MAX_JOBS = 50
 
     def __init__(self):
         self._lock = threading.Lock()
         self._jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._cancel_events: dict[str, threading.Event] = {}
+
+    def _register_job(self, job_id: str, job: dict[str, Any]) -> threading.Event:
+        cancel_ev = threading.Event()
+        with self._lock:
+            self._jobs[job_id] = job
+            self._cancel_events[job_id] = cancel_ev
+            while len(self._jobs) > self.MAX_JOBS:
+                old_id, _ = self._jobs.popitem(last=False)
+                self._cancel_events.pop(old_id, None)
+        return cancel_ev
 
     def submit(
         self,
@@ -507,6 +843,7 @@ class FaceScanJobManager:
         job: dict[str, Any] = {
             "job_id": job_id,
             "node_id": node_id,
+            "graph_id": kwargs.get("graph_id"),
             "status": "queued",
             "stage": "任务已提交，准备启动…",
             "progress": {
@@ -520,15 +857,12 @@ class FaceScanJobManager:
             "created_at": now,
             "updated_at": now,
         }
-        with self._lock:
-            self._jobs[job_id] = job
-            while len(self._jobs) > self.MAX_JOBS:
-                self._jobs.popitem(last=False)
+        cancel_ev = self._register_job(job_id, job)
 
         def _on_progress(stage: str, extra: dict[str, Any]) -> None:
             with self._lock:
                 j = self._jobs.get(job_id)
-                if not j:
+                if not j or cancel_ev.is_set() or j["status"] == "cancelled":
                     return
                 j["stage"] = stage
                 if extra:
@@ -538,35 +872,190 @@ class FaceScanJobManager:
         def _worker() -> None:
             with self._lock:
                 j = self._jobs.get(job_id)
-                if j:
-                    j["status"] = "running"
+                if not j:
+                    return
+                if cancel_ev.is_set() or j["status"] == "cancelled":
+                    j["status"] = "cancelled"
+                    j["stage"] = "任务已中断"
                     j["updated_at"] = time.time()
+                    return
+                j["status"] = "running"
+                j["updated_at"] = time.time()
             try:
                 res = scan_node_and_match(
                     store,
                     node_id,
                     progress_cb=_on_progress,
+                    cancel_check=cancel_ev.is_set,
                     **kwargs,
                 )
                 with self._lock:
                     j = self._jobs.get(job_id)
                     if j:
-                        j["status"] = "done"
-                        j["stage"] = "扫描与比对完成"
-                        j["result"] = res
+                        if cancel_ev.is_set() or res.get("cancelled"):
+                            j["status"] = "cancelled"
+                            j["stage"] = res.get("message") or "扫描任务已中断"
+                            j["result"] = res
+                        else:
+                            j["status"] = "done"
+                            j["stage"] = "扫描与比对完成"
+                            j["result"] = res
                         j["updated_at"] = time.time()
             except Exception as exc:
                 with self._lock:
                     j = self._jobs.get(job_id)
                     if j:
-                        j["status"] = "failed"
-                        j["stage"] = "扫描失败"
-                        j["error"] = str(exc)
+                        if cancel_ev.is_set() or j["status"] == "cancelled":
+                            j["status"] = "cancelled"
+                            j["stage"] = "扫描任务已中断"
+                        else:
+                            j["status"] = "failed"
+                            j["stage"] = "扫描失败"
+                            j["error"] = str(exc)
                         j["updated_at"] = time.time()
 
         t = threading.Thread(target=_worker, name=f"face-scan-{job_id}", daemon=True)
         t.start()
         return self.get(job_id) or job
+
+    def submit_batch(
+        self,
+        store: DataStore,
+        node_ids: Optional[list[str]],
+        kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
+        job_id = uuid.uuid4().hex[:16]
+        now = time.time()
+        total_hint = len(node_ids or []) or 1
+        job: dict[str, Any] = {
+            "job_id": job_id,
+            "node_id": "__batch__",
+            "graph_id": kwargs.get("graph_id"),
+            "status": "queued",
+            "stage": "批量人脸扫描任务已提交，准备启动…",
+            "progress": {
+                "done_nodes": 0,
+                "total_nodes": total_hint,
+                "extracted_faces": 0,
+                "processed_media": 0,
+            },
+            "result": None,
+            "error": "",
+            "created_at": now,
+            "updated_at": now,
+        }
+        cancel_ev = self._register_job(job_id, job)
+
+        def _on_progress(stage: str, extra: dict[str, Any]) -> None:
+            with self._lock:
+                j = self._jobs.get(job_id)
+                if not j or cancel_ev.is_set() or j["status"] == "cancelled":
+                    return
+                j["stage"] = stage
+                if extra:
+                    j["progress"].update(extra)
+                j["updated_at"] = time.time()
+
+        def _worker() -> None:
+            with self._lock:
+                j = self._jobs.get(job_id)
+                if not j:
+                    return
+                if cancel_ev.is_set() or j["status"] == "cancelled":
+                    j["status"] = "cancelled"
+                    j["stage"] = "批量人脸扫描任务已中断"
+                    j["updated_at"] = time.time()
+                    return
+                j["status"] = "running"
+                j["updated_at"] = time.time()
+            try:
+                res = scan_nodes_and_match(
+                    store,
+                    node_ids,
+                    progress_cb=_on_progress,
+                    cancel_check=cancel_ev.is_set,
+                    **kwargs,
+                )
+                with self._lock:
+                    j = self._jobs.get(job_id)
+                    if j:
+                        if cancel_ev.is_set() or res.get("cancelled"):
+                            j["status"] = "cancelled"
+                            j["stage"] = res.get("message") or "批量人脸扫描任务已中断"
+                            j["result"] = res
+                        else:
+                            j["status"] = "done"
+                            j["stage"] = "批量扫描与比对完成"
+                            j["result"] = res
+                        j["updated_at"] = time.time()
+            except Exception as exc:
+                with self._lock:
+                    j = self._jobs.get(job_id)
+                    if j:
+                        if cancel_ev.is_set() or j["status"] == "cancelled":
+                            j["status"] = "cancelled"
+                            j["stage"] = "批量人脸扫描任务已中断"
+                        else:
+                            j["status"] = "failed"
+                            j["stage"] = "批量扫描失败"
+                            j["error"] = str(exc)
+                        j["updated_at"] = time.time()
+
+        t = threading.Thread(target=_worker, name=f"face-batch-{job_id}", daemon=True)
+        t.start()
+        return self.get(job_id) or job
+
+    def cancel(self, job_id: str) -> Optional[dict[str, Any]]:
+        """协作中断单个后台人脸扫描任务。"""
+        jid = str(job_id or "").strip()
+        with self._lock:
+            j = self._jobs.get(jid)
+            if not j:
+                return None
+            ev = self._cancel_events.get(jid)
+            if ev is not None:
+                ev.set()
+            if j["status"] == "queued":
+                j["status"] = "cancelled"
+                j["stage"] = "任务已中断"
+                j["updated_at"] = time.time()
+            elif j["status"] == "running":
+                j["stage"] = "正在中断当前任务…"
+                j["updated_at"] = time.time()
+            return {
+                **j,
+                "progress": dict(j["progress"]),
+            }
+
+    def cancel_active(
+        self,
+        *,
+        graph_id: Optional[int] = None,
+        job_ids: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """协作中断指定 job_ids / graph_id（或全部）正在排队或运行的人脸扫描任务。"""
+        target_set = {str(x).strip() for x in (job_ids or []) if str(x).strip()}
+        cancelled_ids: list[str] = []
+        now = time.time()
+        with self._lock:
+            for jid, j in self._jobs.items():
+                if j["status"] not in ("queued", "running"):
+                    continue
+                if target_set and jid not in target_set:
+                    continue
+                if not target_set and graph_id is not None and j.get("graph_id") != graph_id:
+                    continue
+                ev = self._cancel_events.get(jid)
+                if ev is not None:
+                    ev.set()
+                if j["status"] == "queued":
+                    j["status"] = "cancelled"
+                    j["stage"] = "任务已中断"
+                else:
+                    j["stage"] = "正在中断当前任务…"
+                j["updated_at"] = now
+                cancelled_ids.append(jid)
+        return {"cancelled": len(cancelled_ids), "job_ids": cancelled_ids}
 
     def get(self, job_id: str) -> Optional[dict[str, Any]]:
         with self._lock:

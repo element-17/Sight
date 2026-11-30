@@ -12,6 +12,7 @@ from app.services.face_extractor import (
 from app.services.face_pipeline import (
     get_face_scan_manager,
     scan_node_and_match,
+    scan_nodes_and_match,
 )
 from app.services.face_service import (
     DEFAULT_COAPPEAR_THRESHOLD,
@@ -146,6 +147,54 @@ def face_scan_node():
         return _error(f"自动扫描与人脸比对失败: {e}")
 
 
+@bp.route("/face/scan/batch", methods=["POST"])
+def face_scan_batch():
+    """
+    批量自动收集人脸并比对流水线（支持传入框选的 node_ids，或传 graph_id 扫描全图非大V节点）。
+    默认 async=true 返回 job_id 供前端通过 /face/scan/jobs/<job_id> 轮询进度。
+    """
+    body = request.get_json(force=True, silent=True) or {}
+    raw_ids = body.get("node_ids")
+    if raw_ids is not None and not isinstance(raw_ids, list):
+        return _error("node_ids 必须为数组", http_status=400)
+    graph_id = _parse_optional_int(body.get("graph_id"))
+    if not raw_ids and graph_id is None:
+        return _error("请提供待扫描的 node_ids 数组或合法的 graph_id", http_status=400)
+
+    is_async = bool(body.get("async", True))
+    scan_kwargs = {
+        "graph_id": graph_id,
+        "skip_celebrity": bool(body.get("skip_celebrity", not bool(raw_ids))),
+        "celebrity_fans_threshold": clamp_int(
+            body.get("celebrity_fans_threshold", 10000), 100, 10**8, 10000
+        ),
+        "max_nodes": clamp_int(body.get("max_nodes", 30), 1, 80, 30),
+        "max_images_per_node": clamp_int(body.get("max_images_per_node", 8), 1, 30, 8),
+        "include_videos": bool(body.get("include_videos", False)),
+        "fetch_remote": bool(body.get("fetch_remote", True)),
+        "refresh": bool(body.get("refresh", False)),
+        "same_threshold": _parse_float(body.get("same_threshold"), DEFAULT_SAME_THRESHOLD),
+        "coappear_threshold": _parse_float(
+            body.get("coappear_threshold"), DEFAULT_COAPPEAR_THRESHOLD
+        ),
+        "persist_edges": bool(body.get("persist_edges", True)),
+    }
+
+    if is_async:
+        job = get_face_scan_manager().submit_batch(get_store(), raw_ids, scan_kwargs)
+        return _result(job)
+
+    try:
+        res = scan_nodes_and_match(get_store(), raw_ids, **scan_kwargs)
+        return _result(res)
+    except ExtractorNotConfiguredError as e:
+        return _error(str(e), http_status=503)
+    except ValueError as e:
+        return _error(str(e), http_status=400)
+    except Exception as e:
+        return _error(f"批量自动收集人脸与比对失败: {e}")
+
+
 @bp.route("/face/scan/jobs/<job_id>")
 def face_scan_job_status(job_id: str):
     """查询后台全自动人脸扫描任务进度与结果。"""
@@ -153,6 +202,34 @@ def face_scan_job_status(job_id: str):
     if not job:
         return _error("扫描任务不存在或已过期", http_status=404)
     return _result(job)
+
+
+@bp.route("/face/scan/jobs/<job_id>/cancel", methods=["POST"])
+def face_scan_job_cancel(job_id: str):
+    """协作中断指定的后台人脸扫描任务。"""
+    job = get_face_scan_manager().cancel(job_id)
+    if not job:
+        return _error("扫描任务不存在或已过期", http_status=404)
+    return _result(job)
+
+
+@bp.route("/face/scan/cancel", methods=["POST"])
+def face_scan_cancel():
+    """批量协作中断后台人脸扫描任务（支持按 job_id / job_ids / graph_id 或中断全部进行中任务）。"""
+    body = request.get_json(force=True, silent=True) or {}
+    job_id = str(body.get("job_id") or "").strip()
+    if job_id:
+        job = get_face_scan_manager().cancel(job_id)
+        if not job:
+            return _error("扫描任务不存在或已过期", http_status=404)
+        return _result({"cancelled": 1, "job_ids": [job_id], "job": job})
+
+    raw_ids = body.get("job_ids")
+    if raw_ids is not None and not isinstance(raw_ids, list):
+        return _error("job_ids 必须为数组", http_status=400)
+    graph_id = _parse_optional_int(body.get("graph_id"))
+    res = get_face_scan_manager().cancel_active(graph_id=graph_id, job_ids=raw_ids)
+    return _result(res)
 
 
 @bp.route("/graph/neighbors")

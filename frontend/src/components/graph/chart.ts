@@ -18,9 +18,6 @@ export function buildOption(
     pid === "keyword" ? "关键词" : PLATFORM_MAP[pid]?.name || pid;
   const rawById = new Map(data.nodes.map((n) => [n.id, n]));
   const layer = this.layoutMode === "layer";
-  // 停放时把记录的坐标写进数据 x/y：正常 setOption 用不到（内部 preservedPoints 优先），
-  // 但 chart.clear() 之后的重渲染靠它恢复原位
-  const posMap = !layer && this.frozen ? this.frozenPos : null;
   const layerPos = layer ? this.computeLayerPositions(data) : null;
   const displayEdges = this.deriveDisplayEdges();
   // 视图筛选：只保留关键词 + 对应平台节点；手动隐藏的节点排除；大V仍在图内但灰化缩小
@@ -144,6 +141,7 @@ export function buildOption(
         this.expandedKeys.has(key + ":followers");
       const hidden = this.hiddenNodeIds.has(n.id); // 手动隐藏的节点不会进入此分支；大V弱相关走 irrelevant
       const irrelevant = this.isIrrelevant(n);
+      const multiSelected = this.selectedNodeIds.has(n.id);
       let itemStyle;
       if (irrelevant) {
         // 粉丝 ≥1000 的大V/公众账号：灰色小圆点淡化展示，降低视觉权重
@@ -159,8 +157,20 @@ export function buildOption(
           borderColor: this.ACCENT,
           borderWidth: 2,
         };
+      if (multiSelected)
+        itemStyle = {
+          ...(itemStyle || {}),
+          borderColor: "#2563eb",
+          borderWidth: 2.5,
+          shadowBlur: 6,
+          shadowColor: "rgba(37, 99, 235, 0.35)",
+        };
       const base = {
         ...n,
+        // 力导向模式下绝不向 series.data 写入 x/y：否则 ECharts createView 会用节点包围盒重算 dataRect，
+        // 导致停放后任何 setOption 操作都把整张图和节点突然放大并偏移（坐标已由 preservedPoints 保持）
+        x: undefined as number | undefined,
+        y: undefined as number | undefined,
         category: catIndex(n.platform),
         symbolSize:
           n.platform === "keyword"
@@ -170,16 +180,13 @@ export function buildOption(
               : this.nodeSize(n.fans),
         raw: n,
         itemStyle,
-        label: irrelevant ? { show: false } : undefined,
+        label: irrelevant && !multiSelected ? { show: false } : undefined,
         // 预计算"剩余未展开"徽标文本（有真实剩余数则显示数字，否则只标 +）
         _remain: n.platform === "keyword" ? "" : remainBadgeOf(n),
       };
       if (layerPos && layerPos[n.id]) {
         base.x = layerPos[n.id].x;
         base.y = layerPos[n.id].y;
-      } else if (posMap && this.frozenPos.has(n.id)) {
-        base.x = this.frozenPos.get(n.id)!.x;
-        base.y = this.frozenPos.get(n.id)!.y;
       }
       return base;
     });
@@ -356,17 +363,31 @@ export function buildOption(
         edgeSymbol: ["none", "arrow"],
         edgeSymbolSize: 5,
         scaleLimit: { min: 0.3, max: 6 },
+        animationDuration: 280,
+        animationDurationUpdate: 180,
       },
     ],
   };
 }
 export function render(this: GraphController) {
   if (!this.chart) return;
-  if (this.frozen) this.capturePositions(); // 先把拖拽后的最新坐标收进缓存，clear 后经数据 x/y 恢复
+  if (this.frozen) this.capturePositions();
   const option = this.buildOption();
   if (!option) return;
   this.chart.clear();
   this.chart.setOption(option);
+  // 若停放状态下发生整图重渲染，直接回写 preservedPoints 恢复节点原位（不改 dataRect 缩放比例）
+  if (this.frozen && this.layoutMode !== "layer" && this.frozenPos.size) {
+    const seriesModel =
+      (this.chart as unknown as LayoutChart).getModel?.()?.getSeriesByIndex(0);
+    if (seriesModel && seriesModel.type === "series.graph") {
+      seriesModel.preservedPoints = seriesModel.preservedPoints || {};
+      for (const [id, p] of this.frozenPos) {
+        seriesModel.preservedPoints[id] = [p.x, p.y];
+      }
+      this.chart.setOption(option);
+    }
+  }
 }
 export function capturePositions(this: GraphController) {
   if (!this.chart || !this.result) return;
@@ -487,19 +508,110 @@ export function exportPng(this: GraphController) {
   a.click();
 }
 
+export function cancelPointerInteraction(this: GraphController) {
+  if (!this.chart) return;
+  const chartInternal = this.chart as unknown as LayoutChart;
+  const seriesModel = chartInternal.getModel?.()?.getSeriesByIndex(0);
+  if (seriesModel) {
+    const view = chartInternal.getViewOfSeriesModel?.(seriesModel);
+    const roamCtrl = view?._controller;
+    if (roamCtrl) {
+      roamCtrl._dragging = false;
+      roamCtrl._pinching = false;
+    }
+  }
+  const zr = this.chart.getZr() as unknown as {
+    setCursorStyle?: (cursor: string) => void;
+    handler?: {
+      dispatch?: (name: string, event?: Record<string, unknown>) => void;
+    };
+  };
+  try {
+    zr.handler?.dispatch?.("mouseup", {
+      zrX: -9999,
+      zrY: -9999,
+      which: 1,
+      event: new MouseEvent("mouseup", { button: 0 }),
+    });
+  } catch {
+    /* 忽略非浏览器环境异常 */
+  }
+  zr.setCursorStyle?.("default");
+}
+
+export function getNodesInRect(
+  this: GraphController,
+  rect: { left: number; top: number; width: number; height: number },
+): string[] {
+  if (!this.chart || !this.result) return [];
+  const seriesModel =
+    (this.chart as unknown as LayoutChart).getModel() &&
+    (this.chart as unknown as LayoutChart).getModel().getSeriesByIndex(0);
+  if (!seriesModel || seriesModel.type !== "series.graph") return [];
+  const graph = seriesModel.getGraph();
+  if (!graph) return [];
+  const coordSys = seriesModel.coordinateSystem;
+  const x1 = rect.left;
+  const y1 = rect.top;
+  const x2 = rect.left + rect.width;
+  const y2 = rect.top + rect.height;
+  const hits: string[] = [];
+  graph.eachNode((node) => {
+    const id = String(node.id || "");
+    if (!id || id === "keyword" || this.hiddenNodeIds.has(id)) return;
+    let pt: [number, number] | null = null;
+    const el = node.getGraphicEl?.();
+    if (el && typeof el.transformCoordToGlobal === "function") {
+      const g = el.transformCoordToGlobal(0, 0);
+      if (g && Number.isFinite(g[0]) && Number.isFinite(g[1])) {
+        pt = [g[0], g[1]];
+      }
+    }
+    if (!pt) {
+      const l = node.getLayout();
+      if (l && Number.isFinite(l[0]) && Number.isFinite(l[1])) {
+        if (coordSys && typeof coordSys.dataToPoint === "function") {
+          const p = coordSys.dataToPoint(l);
+          if (p && Number.isFinite(p[0]) && Number.isFinite(p[1])) {
+            pt = [p[0], p[1]];
+          }
+        }
+        if (!pt) pt = [l[0], l[1]];
+      }
+    }
+    if (!pt) return;
+    if (pt[0] >= x1 && pt[0] <= x2 && pt[1] >= y1 && pt[1] <= y2) {
+      hits.push(id);
+    }
+  });
+  return hits;
+}
+
 interface LayoutChart {
   getModel(): {
     getSeriesByIndex(index: number): {
       type: string;
       preservedPoints?: Record<string, [number, number]>;
+      coordinateSystem?: {
+        dataToPoint?(point: [number, number]): [number, number];
+      };
       getGraph(): {
         eachNode(
           callback: (node: {
             id: string;
             getLayout(): [number, number];
+            getGraphicEl?(): {
+              transformCoordToGlobal?(x: number, y: number): [number, number];
+            } | null;
           }) => void,
         ): void;
       };
     };
   };
+  getViewOfSeriesModel?(seriesModel: unknown): {
+    _controller?: {
+      _dragging?: boolean;
+      _pinching?: boolean;
+    };
+  } | null;
 }

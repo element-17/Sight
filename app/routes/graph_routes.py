@@ -92,13 +92,15 @@ def graph_expand_results():
 
 @bp.route("/graph/expand/stop", methods=["POST"])
 def graph_expand_stop():
-    """停止某图谱（可选限单平台）的排队任务"""
+    """停止某图谱或全部队列（可选限单平台/单节点）的排队与执行中任务"""
     body = request.get_json(silent=True) or {}
-    graph_id = body.get("graph_id")
-    if graph_id is None:
-        return _error("缺少 graph_id", http_status=400)
+    stop_all = bool(body.get("all"))
+    graph_id = None if stop_all else body.get("graph_id")
+    if not stop_all and graph_id is None:
+        return _error("缺少 graph_id（或传 all=true 停止全部队列）", http_status=400)
     platform = str(body.get("platform", "")).strip() or None
-    return _result({"cancelled": get_expand_queue().stop(graph_id, platform)})
+    uid = str(body.get("uid", "")).strip() or None
+    return _result({"cancelled": get_expand_queue().stop(graph_id, platform, uid)})
 
 
 @bp.route("/graph/expand/resume", methods=["POST"])

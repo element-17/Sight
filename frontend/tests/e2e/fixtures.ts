@@ -551,6 +551,9 @@ export async function installMockApi(page: Page) {
         cursor = 100;
       }
       data = { results: task ? [task] : [], pending: 0, cursor, paused: [] };
+    } else if (path === "/graph/expand/stop") {
+      queued = false;
+      data = { cancelled: 1 };
     } else if (path === "/graph/expand/status")
       data = {
         queues: [
@@ -570,6 +573,81 @@ export async function installMockApi(page: Page) {
       data = {
         nodes: graph.nodes.filter((n) => n.platform !== "keyword"),
         errors: {},
+      };
+    else if (path === "/face/scan/batch")
+      data = {
+        job_id: "face_batch_1",
+        node_id: "__batch__",
+        status: "done",
+        stage: "批量扫描与比对完成",
+        progress: {
+          done_nodes: (body?.node_ids || []).length || 2,
+          total_nodes: (body?.node_ids || []).length || 2,
+          extracted_faces: 3,
+          processed_media: 4,
+        },
+        result: {
+          node_id: "",
+          graph_id: body?.graph_id ?? 1,
+          scanned_nodes: (body?.node_ids || []).length || 2,
+          processed_media: 4,
+          new_faces: 3,
+          root_faces_count: 3,
+          candidate_nodes: 2,
+          candidate_faces: 3,
+          discovered_edges: [
+            {
+              source: "netease:1",
+              target: "bilibili:2",
+              relation: "face_same",
+              confidence: 0.86,
+            },
+          ],
+        },
+      };
+    else if (path === "/face/scan/cancel")
+      data = { cancelled: (body?.job_ids || []).length || 1, job_ids: body?.job_ids || [] };
+    else if (path.startsWith("/face/scan/jobs/") && path.endsWith("/cancel"))
+      data = {
+        job_id: path.split("/").slice(-2, -1)[0],
+        node_id: "__batch__",
+        status: "cancelled",
+        stage: "批量人脸扫描任务已中断",
+        result: {
+          node_id: "",
+          scanned_nodes: 0,
+          processed_media: 0,
+          new_faces: 0,
+          root_faces_count: 0,
+          candidate_nodes: 0,
+          candidate_faces: 0,
+          discovered_edges: [],
+          cancelled: true,
+        },
+      };
+    else if (path.startsWith("/face/scan/jobs/"))
+      data = {
+        job_id: path.split("/").pop(),
+        node_id: "__batch__",
+        status: "done",
+        stage: "批量扫描与比对完成",
+        result: {
+          node_id: "",
+          scanned_nodes: 2,
+          processed_media: 4,
+          new_faces: 3,
+          root_faces_count: 3,
+          candidate_nodes: 2,
+          candidate_faces: 3,
+          discovered_edges: [
+            {
+              source: "netease:1",
+              target: "bilibili:2",
+              relation: "face_same",
+              confidence: 0.86,
+            },
+          ],
+        },
       };
     else if (path === "/logs/recent")
       data = {

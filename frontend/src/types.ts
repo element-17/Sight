@@ -349,12 +349,13 @@ export interface FaceScanResult {
   candidate_nodes: number;
   candidate_faces: number;
   discovered_edges: GraphEdge[];
+  cancelled?: boolean;
   message?: string;
 }
 export interface FaceScanJob {
   job_id: string;
   node_id: string;
-  status: "queued" | "running" | "done" | "failed";
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
   stage: string;
   progress?: {
     done_nodes?: number;

@@ -36,7 +36,13 @@ export default function App() {
       <SideBar />
       <div className="app-main">
         <TopBar />
-        <main className="app-content">
+        <main
+          className={
+            view === "graph"
+              ? "app-content app-content-flush"
+              : "app-content"
+          }
+        >
           {view === "timeline" ? (
             <ViewTimeline />
           ) : view === "graph" ? (

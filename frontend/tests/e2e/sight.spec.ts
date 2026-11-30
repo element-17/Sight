@@ -210,6 +210,10 @@ test("graph restore, manual identity, hide/restore, layouts, expansion and expor
   await page.getByRole("button", { name: "停放", exact: true }).click();
   await expect(page.getByText(/布局已停放：/)).toBeVisible();
   await page.getByRole("button", { name: "恢复", exact: true }).click();
+  await page.getByRole("button", { name: "参数", exact: true }).click();
+  await expect(page.getByText("物理与展开参数", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("物理与展开参数", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "一键展开", exact: true }).click();
   await expect(
     page.getByText("全图展开完成：新增 1 人 · 1 条关注边 · 互查命中 0 条", {
@@ -227,4 +231,192 @@ test("graph restore, manual identity, hide/restore, layouts, expansion and expor
     page.getByText("已保存为「新关键词」，可在侧边栏随时调出", { exact: true }),
   ).toBeVisible();
   expect(errors).toEqual([]);
+});
+test("graph batch face scan button and long-press marquee selection bar", async ({
+  page,
+}) => {
+  await page.goto("/#/graph");
+  await expect(page.locator("canvas")).toBeVisible();
+
+  // 1. 工具栏「自动收集人脸并比对」按钮
+  await page
+    .getByRole("button", { name: "自动收集人脸并比对", exact: true })
+    .click();
+  await expect(
+    page.getByText(/自动人脸收集比对完成：扫描 3 个节点 \/ 4 张媒体，新提 3 张人像，发现 面部同人 1/),
+  ).toBeVisible();
+
+  // 2. 在图中长按鼠标左键拖动框选节点（切分层布局确保节点静止且覆盖全画布）
+  await page.getByRole("button", { name: "分层", exact: true }).click();
+  const canvasBox = await page.locator("canvas").boundingBox();
+  expect(canvasBox).not.toBeNull();
+  const x1 = canvasBox!.x + 8;
+  const y1 = canvasBox!.y + 8;
+  const x2 = canvasBox!.x + canvasBox!.width - 8;
+  const y2 = canvasBox!.y + canvasBox!.height - 8;
+
+  await page.mouse.move(x1, y1);
+  await page.mouse.down();
+  await page.waitForTimeout(380);
+  await page.mouse.move(x2, y2, { steps: 6 });
+  await expect(page.getByTestId("vg-marquee-box")).toBeVisible();
+  await page.mouse.up();
+
+  // 验证长按框选松开后不会粘滞拖动状态：移动鼠标画布不偏移
+  const beforeMove = await page.evaluate(() => {
+    const chart = (window as unknown as {
+      __vgChart: {
+        getModel: () => { getSeriesByIndex: (i: number) => unknown };
+        getViewOfSeriesModel: (m: unknown) => {
+          _mainGroup: { x: number; y: number; scaleX: number };
+          _controller?: { _dragging?: boolean };
+        };
+      };
+    }).__vgChart;
+    const view = chart.getViewOfSeriesModel(chart.getModel().getSeriesByIndex(0));
+    return {
+      dragging: Boolean(view._controller?._dragging),
+      x: view._mainGroup.x,
+      y: view._mainGroup.y,
+      scale: view._mainGroup.scaleX,
+    };
+  });
+  expect(beforeMove.dragging).toBe(false);
+  await page.mouse.move(x1 + 120, y1 + 120, { steps: 4 });
+  const afterMove = await page.evaluate(() => {
+    const chart = (window as unknown as {
+      __vgChart: {
+        getModel: () => { getSeriesByIndex: (i: number) => unknown };
+        getViewOfSeriesModel: (m: unknown) => {
+          _mainGroup: { x: number; y: number; scaleX: number };
+        };
+      };
+    }).__vgChart;
+    const view = chart.getViewOfSeriesModel(chart.getModel().getSeriesByIndex(0));
+    return { x: view._mainGroup.x, y: view._mainGroup.y, scale: view._mainGroup.scaleX };
+  });
+  expect(Math.abs(afterMove.x - beforeMove.x)).toBeLessThan(0.5);
+  expect(Math.abs(afterMove.y - beforeMove.y)).toBeLessThan(0.5);
+
+  // 浮栏展示已选中节点，并支持批量操作（展开选中 / 不看选中 / 取消）
+  const selBar = page.getByRole("toolbar", { name: "框选节点批量操作" });
+  await expect(selBar).toBeVisible();
+  await expect(selBar.getByText(/已选中 \d+ 个节点/)).toBeVisible();
+  await selBar.getByRole("button", { name: "展开选中", exact: true }).click();
+  await expect(
+    page.getByText(/全图展开完成：新增 1 人 · 1 条关注边/),
+  ).toBeVisible();
+  await selBar.getByRole("button", { name: "不看选中", exact: true }).click();
+  await expect(selBar).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /已排除 \d+ 个节点，点击还原/ })).toBeVisible();
+
+  // 验证力导向缩小+停放状态下隐藏/还原节点不会把图或节点突然放大
+  await page.getByRole("button", { name: /已排除 \d+ 个节点，点击还原/ }).click();
+  await page.getByRole("button", { name: "力导向", exact: true }).click();
+  await page.mouse.move(canvasBox!.x + canvasBox!.width / 2, canvasBox!.y + canvasBox!.height / 2);
+  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, 120);
+  await page.getByRole("button", { name: "停放", exact: true }).click();
+  const scaleBefore = await page.evaluate(() => {
+    const chart = (window as unknown as {
+      __vgChart: {
+        getModel: () => { getSeriesByIndex: (i: number) => { option: { zoom?: number } } };
+        getViewOfSeriesModel: (m: unknown) => { _mainGroup: { scaleX: number } };
+      };
+    }).__vgChart;
+    const sm = chart.getModel().getSeriesByIndex(0);
+    return { zoom: sm.option.zoom || 1, mgScale: chart.getViewOfSeriesModel(sm)._mainGroup.scaleX };
+  });
+  await clickNode(page, graphNode("netease", "1", "示例"));
+  await page.getByRole("button", { name: "不看", exact: true }).click();
+  const scaleAfter = await page.evaluate(() => {
+    const chart = (window as unknown as {
+      __vgChart: {
+        getModel: () => { getSeriesByIndex: (i: number) => { option: { zoom?: number } } };
+        getViewOfSeriesModel: (m: unknown) => { _mainGroup: { scaleX: number } };
+      };
+    }).__vgChart;
+    const sm = chart.getModel().getSeriesByIndex(0);
+    return { zoom: sm.option.zoom || 1, mgScale: chart.getViewOfSeriesModel(sm)._mainGroup.scaleX };
+  });
+  expect(Math.abs(scaleAfter.zoom - scaleBefore.zoom)).toBeLessThan(0.01);
+  expect(Math.abs(scaleAfter.mgScale - scaleBefore.mgScale)).toBeLessThan(0.01);
+});
+test("graph interrupt current tasks aborts running face scan and search", async ({
+  page,
+}) => {
+  await page.goto("/#/graph");
+  await expect(page.locator("canvas")).toBeVisible();
+
+  // 1. 中断正在执行的批量人脸收集比对
+  let cancelledJobId = "";
+  await page.route("**/api/face/scan/batch", (route) =>
+    route.fulfill({
+      json: {
+        code: 200,
+        data: {
+          job_id: "face_slow_job",
+          node_id: "__batch__",
+          status: "running",
+          stage: "正在采集「示例」的头像与作品并提取人像 (1/3)…",
+          progress: { done_nodes: 0, total_nodes: 3, extracted_faces: 0, processed_media: 0 },
+        },
+      },
+    }),
+  );
+  await page.route("**/api/face/scan/jobs/face_slow_job", (route) =>
+    route.fulfill({
+      json: {
+        code: 200,
+        data: {
+          job_id: "face_slow_job",
+          node_id: "__batch__",
+          status: "running",
+          stage: "正在采集「示例」的头像与作品并提取人像 (1/3)…",
+          progress: { done_nodes: 1, total_nodes: 3, extracted_faces: 1, processed_media: 2 },
+        },
+      },
+    }),
+  );
+  await page.route("**/api/face/scan/jobs/face_slow_job/cancel", (route) => {
+    cancelledJobId = "face_slow_job";
+    return route.fulfill({
+      json: {
+        code: 200,
+        data: {
+          job_id: "face_slow_job",
+          node_id: "__batch__",
+          status: "cancelled",
+          stage: "批量人脸扫描任务已中断",
+        },
+      },
+    });
+  });
+
+  await page.getByRole("button", { name: "自动收集人脸并比对", exact: true }).click();
+  const abortBtn = page.getByRole("button", { name: "中断当前任务", exact: true });
+  await expect(abortBtn).toBeVisible();
+  await abortBtn.click();
+  await expect(abortBtn).toHaveCount(0);
+  await expect(page.getByText("已中断当前任务：自动人脸收集比对", { exact: true })).toBeVisible();
+  expect(cancelledJobId).toBe("face_slow_job");
+
+  // 2. 中断进行中的跨平台搜索（不破坏原有图谱）
+  const searchGate: { release: () => void } = { release: () => {} };
+  await page.route("**/api/graph/search?*", async (route) => {
+    await new Promise<void>((resolve) => {
+      searchGate.release = resolve;
+    });
+    await route.abort("failed").catch(() => {});
+  });
+
+  const keyword = page.getByPlaceholder("输入关键词，跨平台搜索用户生成关系图");
+  await keyword.fill("慢平台关键词");
+  await page.getByRole("button", { name: "生成关系图", exact: true }).click();
+  const stopSearchBtn = page.getByRole("button", { name: "中断搜索", exact: true });
+  await expect(stopSearchBtn).toBeVisible();
+  await stopSearchBtn.click();
+  searchGate.release();
+  await expect(stopSearchBtn).toHaveCount(0);
+  await expect(page.getByText("已中断跨平台搜索", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "生成关系图", exact: true })).toBeEnabled();
 });

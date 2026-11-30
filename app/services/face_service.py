@@ -20,7 +20,7 @@ import math
 import operator
 import struct
 import threading
-from typing import Any, Optional, Protocol, Sequence
+from typing import Any, Callable, Optional, Protocol, Sequence
 
 from app.data.graph_store import VALID_MEDIA_TYPES, normalize_edge_endpoints
 from app.data.store import DataStore
@@ -532,6 +532,7 @@ class FaceGraphService:
         refresh_primary: bool = True,
         auto_match: bool = False,
         match_kwargs: Optional[dict[str, Any]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> dict[str, Any]:
         """
         复用 media_fetcher 下载节点图片（或视频），并调用已注册的 FaceExtractor 提取人脸向量入库。
@@ -581,8 +582,12 @@ class FaceGraphService:
         errors: list[str] = []
         processed = 0
         skipped = 0
+        cancelled = False
 
         for item in items:
+            if cancel_check and cancel_check():
+                cancelled = True
+                break
             url = str((item or {}).get("url") or (item or {}).get("media_url") or "").strip()
             mtype = str((item or {}).get("media_type") or "post").strip().lower()
             kind = "video" if str((item or {}).get("kind") or "").lower() == "video" else "image"
@@ -656,8 +661,9 @@ class FaceGraphService:
             "extracted_faces": len(saved),
             "faces": saved,
             "errors": errors,
+            "cancelled": cancelled,
         }
-        if auto_match and saved:
+        if auto_match and saved and not cancelled:
             mk = dict(match_kwargs or {})
             mk.setdefault("model_ver", ext.model_ver)
             result["match_result"] = self.match_node_faces(nid, **mk)

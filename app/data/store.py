@@ -680,13 +680,24 @@ class DataStore(GraphFaceStoreMixin):
             ).fetchone()
         return row["c"] if row else 0
 
-    def cancel_pending_expand_tasks(self, graph_id, platform: str = None) -> int:
-        """把某图谱（可限平台）的 pending 任务标记为 cancelled。返回取消数量。"""
-        sql = "UPDATE expand_tasks SET status='cancelled', error='用户停止', updated_at=? WHERE graph_id=? AND status='pending'"
-        params: list = [_now_iso(), graph_id]
+    def cancel_pending_expand_tasks(
+        self,
+        graph_id=None,
+        platform: str = None,
+        uid: str = None,
+    ) -> int:
+        """把某图谱（或全部图谱，可限平台/uid）的 pending 任务标记为 cancelled。返回取消数量。"""
+        sql = "UPDATE expand_tasks SET status='cancelled', error='用户中断', updated_at=? WHERE status='pending'"
+        params: list = [_now_iso()]
+        if graph_id is not None:
+            sql += " AND graph_id=?"
+            params.append(graph_id)
         if platform:
             sql += " AND platform=?"
             params.append(platform)
+        if uid:
+            sql += " AND uid=?"
+            params.append(uid)
         with self._connect() as conn:
             cur = conn.execute(sql, params)
             conn.commit()

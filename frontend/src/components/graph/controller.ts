@@ -36,8 +36,10 @@ import {
 } from "./algorithms";
 import {
   buildOption,
+  cancelPointerInteraction,
   capturePositions,
   exportPng,
+  getNodesInRect,
   relayout,
   render,
   resetFreeze,
@@ -51,6 +53,7 @@ import {
   bulkExpand,
   enqueueExpandTasks,
   ensureGraphId,
+  expandSelectedNodes,
   expandSocial,
   finalizeBulk,
   intercheckSkipList,
@@ -66,6 +69,46 @@ export interface ChartClick {
   dataType?: string;
   data?: { raw?: GraphNode; source: string; target: string; relation: string };
 }
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException || error instanceof Error) &&
+    error.name === "AbortError"
+  );
+}
+
+function composeSignals(...signals: AbortSignal[]): AbortSignal {
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any(signals);
+  }
+  const fallback = new AbortController();
+  for (const sig of signals) {
+    if (sig.aborted) {
+      fallback.abort(sig.reason);
+      return fallback.signal;
+    }
+    sig.addEventListener("abort", () => fallback.abort(sig.reason), {
+      once: true,
+    });
+  }
+  return fallback.signal;
+}
+
+function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 echarts.use([GraphChart, TooltipComponent, CanvasRenderer]);
 export class GraphController {
   USER_LINKS: Record<string, (node: GraphNode) => string> = Object.fromEntries(
@@ -93,6 +136,8 @@ export class GraphController {
   lastSearched = "";
   disabledPlatforms: string[] = [];
   selected: GraphNode | null = null;
+  selectedNodeIds: Set<string> = new Set<string>();
+  suppressCanvasClickUntil = 0;
   searchFailedMsg = "";
   dismissedKeys: Set<string> = new Set<string>();
   hiddenNodeIds: Set<string> = new Set<string>();
@@ -115,6 +160,9 @@ export class GraphController {
   expandBusyIds: Set<string> = new Set<string>();
   faceMatchBusyIds: Set<string> = new Set<string>();
   faceScanBusyIds: Set<string> = new Set<string>();
+  faceBatch = { busy: false, done: 0, total: 0 };
+  faceBatchMsg = "";
+  abortNotice = "";
   nodeFaces: Record<string, FaceRecord[]> = {};
   expandMsgs: Record<string, string> = {};
   viewFilter = "all";
@@ -154,6 +202,19 @@ export class GraphController {
     return this.selected
       ? `${this.selected.platform}:${this.selected.uid}`
       : "";
+  }
+  get selectedNodes(): GraphNode[] {
+    if (!this.result || !this.selectedNodeIds.size) return [];
+    return this.visibleUserNodes().filter((n) =>
+      this.selectedNodeIds.has(n.id),
+    );
+  }
+  get selectedCount() {
+    return this.selectedNodes.length;
+  }
+  get selectedSocialCount() {
+    return this.selectedNodes.filter((n) => this.SOCIAL_SUPPORT[n.platform])
+      .length;
   }
   get selectedFaces(): FaceRecord[] {
     return this.selectedId ? this.nodeFaces[this.selectedId] || [] : [];
@@ -265,6 +326,18 @@ export class GraphController {
   get searchErrors() {
     return this.result ? Object.entries(this.result.errors || {}) : [];
   }
+  get hasRunningTask() {
+    return (
+      this.loading ||
+      this.bulk.busy ||
+      this.expandBusyIds.size > 0 ||
+      this.queuePoll.active ||
+      this.faceBatch.busy ||
+      this.faceScanBusyIds.size > 0 ||
+      this.faceMatchBusyIds.size > 0 ||
+      this.remark.busy
+    );
+  }
   get taskText() {
     if (this.loading)
       return `正在跨平台搜索「${this.lastSearched || this.keyword}」…个别平台可能较慢`;
@@ -278,8 +351,15 @@ export class GraphController {
     if (this.bulk.busy) parts.push(this.bulkMsg);
     else if (this.queuePoll.active && !this.expandBusyIds.size)
       parts.push("后台展开队列执行中，结果将自动合入当前图谱…");
-    if (this.faceScanBusyIds.size)
+    if (this.faceBatch.busy)
+      parts.push(
+        this.faceBatchMsg ||
+          `正在自动收集人脸并比对 (${this.faceBatch.done}/${this.faceBatch.total})…`,
+      );
+    else if (this.faceScanBusyIds.size)
       parts.push(`正在采集作品并提取人像特征（${this.faceScanBusyIds.size} 个任务）…`);
+    else if (this.faceMatchBusyIds.size)
+      parts.push(`正在比对节点面部特征（${this.faceMatchBusyIds.size} 个任务）…`);
     if (this.remark.busy) parts.push(this.remarkMsg);
     return parts.join(" · ");
   }
@@ -319,6 +399,20 @@ export class GraphController {
         kind: "ok",
         color: this.MANUAL_COLOR,
         text: this.manualMsg,
+      });
+    if (this.abortNotice && !this.hasRunningTask && !this.dismissedKeys.has("abort"))
+      items.push({
+        key: "abort",
+        kind: "notice",
+        color: "#d97706",
+        text: this.abortNotice,
+      });
+    if (this.faceBatchMsg && !this.faceBatch.busy && !this.dismissedKeys.has("faceBatch"))
+      items.push({
+        key: "faceBatch",
+        kind: /失败|报错/.test(this.faceBatchMsg) ? "err" : "ok",
+        color: /失败|报错/.test(this.faceBatchMsg) ? "#d5372f" : this.FACE_SAME_COLOR,
+        text: this.faceBatchMsg,
       });
     for (const [pid, msg] of this.searchErrors) {
       const key = "err:" + pid;
@@ -391,23 +485,72 @@ export class GraphController {
   cascadeHiddenAfter = cascadeHiddenAfter.bind(this);
   hideSelectedNode() {
     if (!this.selected) return;
-    this.hiddenNodeIds.add(this.selectedId);
-    // 仅通过该节点连进图的子节点（及其后代）一并隐藏，避免父节点删除后留下孤立漂浮点
-    const cascade = this.cascadeHiddenAfter(this.selectedId);
-    for (const id of cascade) this.hiddenNodeIds.add(id);
-    const removed = this.result?.nodes.filter(
-      (n) => (n.id || `${n.platform}:${n.uid}`) === this.selectedId,
-    );
-    if (removed?.length) this.selected = null;
-    // 挂在被排除节点上的手动同人边一并清掉，避免残留到持久化数据里
-    const gone = new Set([this.selectedId, ...cascade]);
-    this.result!.edges = this.result!.edges.filter(
+    this.hideNodesByIds([this.selectedId]);
+  }
+  hideNodesByIds(ids: string[]) {
+    if (!this.result || !ids.length) return;
+    const gone = new Set<string>();
+    for (const rawId of ids) {
+      if (!rawId || rawId === "keyword") continue;
+      this.hiddenNodeIds.add(rawId);
+      gone.add(rawId);
+      const cascade = this.cascadeHiddenAfter(rawId);
+      for (const cid of cascade) {
+        this.hiddenNodeIds.add(cid);
+        gone.add(cid);
+      }
+    }
+    if (!gone.size) return;
+    if (this.selected && gone.has(this.selectedId)) this.selected = null;
+    for (const id of gone) this.selectedNodeIds.delete(id);
+    this.result.edges = this.result.edges.filter(
       (e) =>
         e.relation !== "manual" || (!gone.has(e.source) && !gone.has(e.target)),
     );
-    // 展示层重渲染；结果数据里仍保留该节点，避免破坏后续展开 merge 的边索引
-    if (this.chart && this.result) this.render();
+    if (this.chart && this.result) {
+      this.syncFrozenPositions();
+      this.refreshChart();
+    }
     this.persistGraph({ quiet: true });
+  }
+  hideSelectedNodes() {
+    if (!this.selectedNodeIds.size) return;
+    this.hideNodesByIds([...this.selectedNodeIds]);
+  }
+  setSelectedNodes(ids: string[]) {
+    const valid = new Set(this.visibleUserNodes().map((n) => n.id));
+    const next = new Set<string>();
+    for (const id of ids) {
+      if (valid.has(id)) next.add(id);
+    }
+    this.selectedNodeIds = next;
+    if (next.size > 0) this.selected = null;
+    this.syncFrozenPositions();
+    this.refreshChart();
+  }
+  clearSelection() {
+    if (!this.selectedNodeIds.size) return;
+    this.selectedNodeIds.clear();
+    this.syncFrozenPositions();
+    this.refreshChart();
+  }
+  inspectSingleSelected() {
+    const nodes = this.selectedNodes;
+    if (nodes.length !== 1) return;
+    const target = nodes[0];
+    this.selectedNodeIds.clear();
+    this.selected = target;
+    this.syncFrozenPositions();
+    this.refreshChart();
+    void this.loadNodeFaces(`${target.platform}:${target.uid}`);
+  }
+  linkSelectedPair() {
+    const nodes = this.selectedNodes;
+    if (nodes.length !== 2) return;
+    this.addManualEdge(nodes[0], nodes[1]);
+    this.selectedNodeIds.clear();
+    this.syncFrozenPositions();
+    this.refreshChart();
   }
   currentOverrides() {
     const out: Record<string, string> = {};
@@ -473,20 +616,29 @@ export class GraphController {
     const id = `${n.platform}:${n.uid}`;
     if (this.faceMatchBusyIds.has(id)) return;
     const version = this.version;
+    const taskAbort = new AbortController();
+    this.faceMatchAborts.set(id, taskAbort);
+    const signal = composeSignals(this.work.signal, taskAbort.signal);
+    this.abortNotice = "";
     this.faceMatchBusyIds.add(id);
     this.expandMsgs[id] = "正在比对附近节点面部特征…";
     this.publish();
     try {
       const graphId = await this.ensureGraphId();
-      if (!this.isCurrent(version)) return;
-      const res = await api.post<FaceMatchResponse>("/face/match/node", {
-        node_id: id,
-        scope,
-        hops: 2,
-        graph_id: graphId,
-        persist_edges: true,
-      });
-      if (!this.isCurrent(version)) return;
+      if (!this.isCurrent(version) || signal.aborted) return;
+      const res = await api.post<FaceMatchResponse>(
+        "/face/match/node",
+        {
+          node_id: id,
+          scope,
+          hops: 2,
+          graph_id: graphId,
+          persist_edges: true,
+        },
+        undefined,
+        signal,
+      );
+      if (!this.isCurrent(version) || signal.aborted) return;
       const discovered = res.discovered_edges || [];
       if (discovered.length) {
         const added = this.mergeGraph({ edges: discovered });
@@ -508,10 +660,14 @@ export class GraphController {
           `面部比对完成（对比 ${res.candidate_nodes ?? 0} 个节点 / ${res.candidate_faces ?? 0} 张人脸），未发现高置信匹配`;
       }
     } catch (e) {
+      if (taskAbort.signal.aborted || isAbortError(e)) return;
       if (this.isCurrent(version)) {
         this.expandMsgs[id] = `接口报错：${errorMessage(e)}`;
       }
     } finally {
+      if (this.faceMatchAborts.get(id) === taskAbort) {
+        this.faceMatchAborts.delete(id);
+      }
       this.faceMatchBusyIds.delete(id);
       this.publish();
     }
@@ -536,37 +692,61 @@ export class GraphController {
     const id = `${n.platform}:${n.uid}`;
     if (this.faceScanBusyIds.has(id)) return;
     const version = this.version;
+    const taskAbort = new AbortController();
+    this.faceScanAborts.set(id, taskAbort);
+    const signal = composeSignals(this.work.signal, taskAbort.signal);
+    this.abortNotice = "";
     this.faceScanBusyIds.add(id);
     this.expandMsgs[id] = "正在准备视觉模型并采集账号与附近节点作品…";
     this.publish();
     try {
       const graphId = await this.ensureGraphId();
-      if (!this.isCurrent(version)) return;
-      let job = await api.post<FaceScanJob>("/face/scan/node", {
-        node_id: id,
-        graph_id: graphId,
-        async: true,
-        include_neighbors: includeNeighbors,
-        neighbor_hops: 1,
-        max_neighbor_nodes: 6,
-        max_images_per_node: 10,
-        match_scope: "neighbors",
-        match_hops: 2,
-        persist_edges: true,
-      });
+      if (!this.isCurrent(version) || signal.aborted) return;
+      let job = await api.post<FaceScanJob>(
+        "/face/scan/node",
+        {
+          node_id: id,
+          graph_id: graphId,
+          async: true,
+          include_neighbors: includeNeighbors,
+          neighbor_hops: 1,
+          max_neighbor_nodes: 6,
+          max_images_per_node: 10,
+          match_scope: "neighbors",
+          match_hops: 2,
+          persist_edges: true,
+        },
+        undefined,
+        signal,
+      );
+      if (!this.isCurrent(version) || signal.aborted) {
+        if (job?.job_id) {
+          api.post(`/face/scan/jobs/${encodeURIComponent(job.job_id)}/cancel`).catch(() => {});
+        }
+        return;
+      }
+      this.faceScanJobIds.set(id, job.job_id);
       while (
         this.isCurrent(version) &&
+        !signal.aborted &&
         (job.status === "queued" || job.status === "running")
       ) {
         this.expandMsgs[id] = job.stage || "正在提取作品人像…";
         this.publish();
-        await this.sleep(800);
-        if (!this.isCurrent(version)) return;
+        await sleepWithSignal(800, signal);
+        if (!this.isCurrent(version) || signal.aborted) return;
         job = await api.get<FaceScanJob>(
           `/face/scan/jobs/${encodeURIComponent(job.job_id)}`,
+          undefined,
+          signal,
         );
       }
-      if (!this.isCurrent(version)) return;
+      if (!this.isCurrent(version) || signal.aborted) return;
+      if (job.status === "cancelled") {
+        this.expandMsgs[id] = job.stage || "已中断当前节点提脸任务";
+        await this.loadNodeFaces(id);
+        return;
+      }
       if (job.status === "failed" || !job.result) {
         this.expandMsgs[id] = `提取失败：${job.error || "未知错误"}`;
         return;
@@ -589,15 +769,143 @@ export class GraphController {
       this.expandMsgs[id] =
         `扫描完成：${res.scanned_nodes} 个节点 / ${res.processed_media} 张媒体，新提 ${res.new_faces} 张人像（当前节点共 ${res.root_faces_count} 张）${relText}`;
     } catch (e) {
+      if (taskAbort.signal.aborted || isAbortError(e)) return;
       if (this.isCurrent(version)) {
         this.expandMsgs[id] = `接口报错：${errorMessage(e)}`;
       }
     } finally {
+      if (this.faceScanAborts.get(id) === taskAbort) {
+        this.faceScanAborts.delete(id);
+        this.faceScanJobIds.delete(id);
+      }
       this.faceScanBusyIds.delete(id);
       this.publish();
     }
   }
+  async bulkScanFaces(explicitNodeIds?: string[]) {
+    if (!this.result || this.faceBatch.busy) return;
+    const version = this.version;
+    const isExplicit = Array.isArray(explicitNodeIds) && explicitNodeIds.length > 0;
+    const visible = this.visibleUserNodes();
+    let targets: GraphNode[];
+    if (isExplicit) {
+      const idSet = new Set(explicitNodeIds);
+      targets = visible.filter((n) => idSet.has(n.id));
+    } else {
+      const normal = visible.filter((n) => !this.isIrrelevant(n));
+      targets = normal.length ? normal : visible;
+    }
+    if (!targets.length) {
+      this.dismissedKeys.delete("faceBatch");
+      this.faceBatchMsg = "当前图没有可收集人脸的账号节点";
+      this.publish();
+      return;
+    }
+
+    const taskAbort = new AbortController();
+    this.faceBatchAbort = taskAbort;
+    const signal = composeSignals(this.work.signal, taskAbort.signal);
+    this.abortNotice = "";
+    this.dismissedKeys.delete("faceBatch");
+    this.faceBatch = { busy: true, done: 0, total: targets.length };
+    this.faceBatchMsg = `准备自动收集 ${targets.length} 个节点的人脸并比对…`;
+    this.publish();
+
+    try {
+      const graphId = await this.ensureGraphId();
+      if (!this.isCurrent(version) || signal.aborted) return;
+      let job = await api.post<FaceScanJob>(
+        "/face/scan/batch",
+        {
+          node_ids: targets.map((n) => n.id),
+          graph_id: graphId,
+          async: true,
+          skip_celebrity: !isExplicit,
+          max_nodes: Math.min(80, Math.max(30, targets.length)),
+          max_images_per_node: 8,
+          persist_edges: true,
+        },
+        undefined,
+        signal,
+      );
+      if (!this.isCurrent(version) || signal.aborted) {
+        if (job?.job_id) {
+          api.post(`/face/scan/jobs/${encodeURIComponent(job.job_id)}/cancel`).catch(() => {});
+        }
+        return;
+      }
+      this.faceBatchJobId = job.job_id;
+      while (
+        this.isCurrent(version) &&
+        !signal.aborted &&
+        (job.status === "queued" || job.status === "running")
+      ) {
+        this.faceBatch = {
+          busy: true,
+          done: job.progress?.done_nodes ?? this.faceBatch.done,
+          total: job.progress?.total_nodes ?? targets.length,
+        };
+        this.faceBatchMsg = job.stage || "正在自动收集人脸并比对…";
+        this.publish();
+        await sleepWithSignal(800, signal);
+        if (!this.isCurrent(version) || signal.aborted) return;
+        job = await api.get<FaceScanJob>(
+          `/face/scan/jobs/${encodeURIComponent(job.job_id)}`,
+          undefined,
+          signal,
+        );
+      }
+      if (!this.isCurrent(version) || signal.aborted) return;
+      if (job.status === "cancelled") {
+        this.faceBatchMsg = job.stage || "已中断自动人脸收集与比对";
+        return;
+      }
+      if (job.status === "failed" || !job.result) {
+        this.faceBatchMsg = `人脸批量收集比对失败：${job.error || "未知错误"}`;
+        return;
+      }
+      const res = job.result;
+      const discovered = res.discovered_edges || [];
+      let addedEdges = 0;
+      if (discovered.length) {
+        addedEdges = this.mergeGraph({ edges: discovered }).edges;
+        this.syncFrozenPositions();
+        this.refreshChart();
+        if (addedEdges > 0) void this.persistGraph({ quiet: true });
+      }
+      if (this.selected) {
+        void this.loadNodeFaces(`${this.selected.platform}:${this.selected.uid}`);
+      }
+      const sameCnt = discovered.filter((e) => e.relation === "face_same").length;
+      const coCnt = discovered.filter((e) => e.relation === "co_appear").length;
+      const relParts: string[] = [];
+      if (sameCnt) relParts.push(`面部同人 ${sameCnt}`);
+      if (coCnt) relParts.push(`合照同框 ${coCnt}`);
+      const relText = relParts.length
+        ? `，发现 ${relParts.join(" · ")}${addedEdges ? `（新增 ${addedEdges} 条边）` : ""}`
+        : "，暂未发现高置信人脸关联";
+      this.faceBatchMsg =
+        `自动人脸收集比对完成：扫描 ${res.scanned_nodes} 个节点 / ${res.processed_media} 张媒体，新提 ${res.new_faces} 张人像${relText}`;
+    } catch (e) {
+      if (taskAbort.signal.aborted || isAbortError(e)) return;
+      if (this.isCurrent(version)) {
+        this.faceBatchMsg = `人脸批量收集比对报错：${errorMessage(e)}`;
+      }
+    } finally {
+      if (this.faceBatchAbort === taskAbort) {
+        this.faceBatchAbort = null;
+        this.faceBatchJobId = null;
+        this.faceBatch = { ...this.faceBatch, busy: false };
+      }
+      this.publish();
+    }
+  }
+  scanSelectedFaces() {
+    if (!this.selectedNodeIds.size) return Promise.resolve();
+    return this.bulkScanFaces([...this.selectedNodeIds]);
+  }
   onChartClick(params: ChartClick) {
+    if (Date.now() < this.suppressCanvasClickUntil) return;
     if (params.dataType === "edge") {
       if (params.data?.relation === "manual")
         this.removeManualEdge(params.data.source, params.data.target);
@@ -611,6 +919,11 @@ export class GraphController {
       if (n && n.platform !== "keyword" && n.id !== src.id)
         this.addManualEdge(src, n);
       return; // 点了关键词节点或自己：视为取消连线模式
+    }
+    if (this.selectedNodeIds.size) {
+      this.selectedNodeIds.clear();
+      this.syncFrozenPositions();
+      this.refreshChart();
     }
     this.selected = n && n.platform !== "keyword" ? n : null;
     if (this.selected) {
@@ -666,9 +979,17 @@ export class GraphController {
     this.searchFailedMsg = "";
     this.saveMsg = "";
     this.selected = null;
+    this.selectedNodeIds.clear();
     for (const k of Object.keys(this.expandMsgs)) delete this.expandMsgs[k];
     this.bulkMsg = "";
     this.remarkMsg = "";
+    this.faceBatch = { busy: false, done: 0, total: 0 };
+    this.faceBatchMsg = "";
+    this.abortNotice = "";
+    const searchAbort = new AbortController();
+    this.searchAbort = searchAbort;
+    const searchSignal = composeSignals(this.work.signal, searchAbort.signal);
+    const prevActiveGraphId = useAppStore.getState().activeGraphId;
     this.viewFilter = "all";
     this.expandedKeys.clear();
     this.intercheckedIds.clear();
@@ -707,9 +1028,9 @@ export class GraphController {
       const payload = await api.get<GraphData>(
         "/graph/search",
         params,
-        this.work.signal,
+        searchSignal,
       );
-      if (!this.isCurrent(version)) return;
+      if (!this.isCurrent(version) || searchSignal.aborted) return;
       this.result = payload;
       this.result.keywords = overrides; // 覆盖表并入结果，persistGraph 随图自动保存
       this.render();
@@ -717,10 +1038,19 @@ export class GraphController {
       if (this.visibleUserNodes().length) await this.persistGraph();
       else this.saveMsg = "未搜到用户节点，本次未保存图谱";
     } catch (e) {
+      if (searchAbort.signal.aborted || isAbortError(e)) {
+        if (this.isCurrent(version) && prevActiveGraphId != null && this.result) {
+          useAppStore.setState({ activeGraphId: prevActiveGraphId });
+        }
+        return;
+      }
       if (!this.isCurrent(version)) return;
       if (this.result) this.searchFailedMsg = errorMessage(e);
       else this.error = errorMessage(e);
     } finally {
+      if (this.searchAbort === searchAbort) {
+        this.searchAbort = null;
+      }
       if (this.isCurrent(version)) this.loading = false;
     }
   }
@@ -756,6 +1086,7 @@ export class GraphController {
   }
   mergeGraph = mergeGraph.bind(this);
   expandSocial = expandSocial.bind(this);
+  expandSelectedNodes = expandSelectedNodes.bind(this);
   intercheckSkipList = intercheckSkipList.bind(this);
   bulkExpand = bulkExpand.bind(this);
   stopBulk = stopBulk.bind(this);
@@ -785,26 +1116,39 @@ export class GraphController {
   pollQueueLoop = pollQueueLoop.bind(this);
   applyTaskResult = applyTaskResult.bind(this);
   finalizeBulk = finalizeBulk.bind(this);
-  async remarkNodes() {
+  async remarkNodes(customTargets?: GraphNode[]) {
     const version = this.version;
     if (this.remark.busy || !this.result) return;
-    const targets = this.result!.nodes.filter(
-      (n) => n.platform !== "keyword" && !this.hiddenNodeIds.has(n.id),
-    );
+    const targets = customTargets
+      ? customTargets.filter(
+          (n) => n.platform !== "keyword" && !this.hiddenNodeIds.has(n.id),
+        )
+      : this.result!.nodes.filter(
+          (n) => n.platform !== "keyword" && !this.hiddenNodeIds.has(n.id),
+        );
     if (!targets.length) {
       this.remarkMsg = "当前图没有可重新标记的节点";
       return;
     }
+    const remarkAbort = new AbortController();
+    this.remarkAbort = remarkAbort;
+    const remarkSignal = composeSignals(this.work.signal, remarkAbort.signal);
+    this.abortNotice = "";
     this.remark.busy = true;
     this.remarkMsg = `正在重新标记 ${targets.length} 个节点（逐个拉取平台资料，可能较慢）…`;
     try {
       const payload = await api.post<{
         nodes: GraphNode[];
         errors?: Record<string, string>;
-      }>("/graph/refresh_nodes", {
-        nodes: targets.map((n) => ({ platform: n.platform, uid: n.uid })),
-      });
-      if (!this.isCurrent(version)) return;
+      }>(
+        "/graph/refresh_nodes",
+        {
+          nodes: targets.map((n) => ({ platform: n.platform, uid: n.uid })),
+        },
+        undefined,
+        remarkSignal,
+      );
+      if (!this.isCurrent(version) || remarkSignal.aborted) return;
       let updated = 0;
       let bigV = 0;
       for (const r of payload.nodes || []) {
@@ -824,11 +1168,19 @@ export class GraphController {
       // 新字段即时入库，之后调出这张图不用再刷
       if (updated > 0) this.persistGraph({ quiet: true });
     } catch (e) {
+      if (remarkAbort.signal.aborted || isAbortError(e)) return;
       if (!this.isCurrent(version)) return;
       this.remarkMsg = "重新标记失败：" + errorMessage(e);
     } finally {
+      if (this.remarkAbort === remarkAbort) {
+        this.remarkAbort = null;
+      }
       if (this.isCurrent(version)) this.remark.busy = false;
     }
+  }
+  remarkSelectedNodes() {
+    if (!this.selectedNodes.length) return Promise.resolve();
+    return this.remarkNodes(this.selectedNodes);
   }
   nodeSize = nodeSize.bind(this);
   esc = esc.bind(this);
@@ -845,6 +1197,8 @@ export class GraphController {
   setLayoutMode = setLayoutMode.bind(this);
   relayout = relayout.bind(this);
   exportPng = exportPng.bind(this);
+  cancelPointerInteraction = cancelPointerInteraction.bind(this);
+  getNodesInRect = getNodesInRect.bind(this);
   adoptTarget() {
     if (!this.selected || !isPlatformId(this.selected.platform)) return;
     setUid(this.selected.platform, this.selected.uid);
@@ -856,15 +1210,184 @@ export class GraphController {
   }
 
   work = new AbortController();
+  searchAbort: AbortController | null = null;
+  remarkAbort: AbortController | null = null;
+  faceBatchAbort: AbortController | null = null;
+  faceBatchJobId: string | null = null;
+  faceScanAborts: Map<string, AbortController> = new Map();
+  faceScanJobIds: Map<string, string> = new Map();
+  faceMatchAborts: Map<string, AbortController> = new Map();
   pollEpoch = 0;
   pollRequest: AbortController | null = null;
   waitTimer: ReturnType<typeof setTimeout> | undefined;
   wakeWait: (() => void) | null = null;
   seenTaskIds = new Set<number>();
   saveRevision = 0;
+
+  private cancelServerFaceJobs(jobIds: string[]) {
+    const ids = jobIds.filter(Boolean);
+    if (!ids.length) return;
+    if (ids.length === 1) {
+      api
+        .post(`/face/scan/jobs/${encodeURIComponent(ids[0])}/cancel`)
+        .catch(() => {});
+      return;
+    }
+    api.post("/face/scan/cancel", { job_ids: ids }).catch(() => {});
+  }
+
+  abortSearch() {
+    if (!this.loading && !this.searchAbort) return false;
+    this.searchAbort?.abort();
+    this.searchAbort = null;
+    this.loading = false;
+    this.dismissedKeys.delete("abort");
+    this.abortNotice = "已中断跨平台搜索";
+    return true;
+  }
+
+  abortRemark() {
+    if (!this.remark.busy && !this.remarkAbort) return false;
+    this.remarkAbort?.abort();
+    this.remarkAbort = null;
+    this.remark.busy = false;
+    this.remarkMsg = "已中断重新标记任务";
+    return true;
+  }
+
+  abortFaceBatch() {
+    if (!this.faceBatch.busy && !this.faceBatchAbort && !this.faceBatchJobId)
+      return false;
+    const jid = this.faceBatchJobId;
+    this.faceBatchJobId = null;
+    this.faceBatchAbort?.abort();
+    this.faceBatchAbort = null;
+    if (jid) this.cancelServerFaceJobs([jid]);
+    this.faceBatch = { ...this.faceBatch, busy: false };
+    this.dismissedKeys.delete("faceBatch");
+    this.faceBatchMsg = "已中断自动人脸收集与比对";
+    return true;
+  }
+
+  abortNodeTask(nodeId: string) {
+    if (!nodeId) return false;
+    let stopped = false;
+    const scanJobId = this.faceScanJobIds.get(nodeId);
+    const scanAbort = this.faceScanAborts.get(nodeId);
+    if (scanAbort || scanJobId || this.faceScanBusyIds.has(nodeId)) {
+      scanAbort?.abort();
+      this.faceScanAborts.delete(nodeId);
+      this.faceScanJobIds.delete(nodeId);
+      this.faceScanBusyIds.delete(nodeId);
+      if (scanJobId) this.cancelServerFaceJobs([scanJobId]);
+      stopped = true;
+    }
+    const matchAbort = this.faceMatchAborts.get(nodeId);
+    if (matchAbort || this.faceMatchBusyIds.has(nodeId)) {
+      matchAbort?.abort();
+      this.faceMatchAborts.delete(nodeId);
+      this.faceMatchBusyIds.delete(nodeId);
+      stopped = true;
+    }
+    if (this.expandBusyIds.has(nodeId)) {
+      this.expandBusyIds.delete(nodeId);
+      const gid = useAppStore.getState().activeGraphId;
+      const [platform, ...rest] = nodeId.split(":");
+      const uid = rest.join(":");
+      if (gid != null && platform && uid) {
+        api
+          .post("/graph/expand/stop", { graph_id: gid, platform, uid })
+          .catch(() => {});
+      }
+      if (!this.expandBusyIds.size && !this.bulk.busy) {
+        this.stopQueuePolling();
+      }
+      stopped = true;
+    }
+    if (stopped) {
+      this.expandMsgs[nodeId] = "已中断当前节点任务";
+    }
+    return stopped;
+  }
+
+  abortCurrentTasks() {
+    const stoppedLabels: string[] = [];
+    if (this.loading || this.searchAbort) {
+      this.searchAbort?.abort();
+      this.searchAbort = null;
+      this.loading = false;
+      stoppedLabels.push("跨平台搜索");
+    }
+    if (this.stopBulk(true)) {
+      stoppedLabels.push("社交展开");
+    }
+    const jobIdsToCancel: string[] = [];
+    if (this.faceBatch.busy || this.faceBatchAbort || this.faceBatchJobId) {
+      if (this.faceBatchJobId) jobIdsToCancel.push(this.faceBatchJobId);
+      this.faceBatchJobId = null;
+      this.faceBatchAbort?.abort();
+      this.faceBatchAbort = null;
+      this.faceBatch = { ...this.faceBatch, busy: false };
+      this.dismissedKeys.delete("faceBatch");
+      this.faceBatchMsg = "已中断自动人脸收集与比对";
+      stoppedLabels.push("自动人脸收集比对");
+    }
+    if (this.faceScanBusyIds.size || this.faceScanAborts.size || this.faceScanJobIds.size) {
+      for (const jid of this.faceScanJobIds.values()) jobIdsToCancel.push(jid);
+      for (const ctrl of this.faceScanAborts.values()) ctrl.abort();
+      for (const nid of this.faceScanBusyIds) {
+        this.expandMsgs[nid] = "已中断当前节点提脸任务";
+      }
+      this.faceScanAborts.clear();
+      this.faceScanJobIds.clear();
+      this.faceScanBusyIds.clear();
+      stoppedLabels.push("节点提脸");
+    }
+    if (this.faceMatchBusyIds.size || this.faceMatchAborts.size) {
+      for (const ctrl of this.faceMatchAborts.values()) ctrl.abort();
+      for (const nid of this.faceMatchBusyIds) {
+        this.expandMsgs[nid] = "已中断面部比对任务";
+      }
+      this.faceMatchAborts.clear();
+      this.faceMatchBusyIds.clear();
+      stoppedLabels.push("面部比对");
+    }
+    if (jobIdsToCancel.length) {
+      this.cancelServerFaceJobs(jobIdsToCancel);
+    }
+    if (this.abortRemark()) {
+      stoppedLabels.push("重新标记");
+    }
+    if (stoppedLabels.length) {
+      this.dismissedKeys.delete("abort");
+      this.abortNotice = `已中断当前任务：${stoppedLabels.join("、")}`;
+    }
+    return stoppedLabels.length > 0;
+  }
+
+  private clearTaskControllers() {
+    const jobIds: string[] = [];
+    if (this.faceBatchJobId) jobIds.push(this.faceBatchJobId);
+    for (const jid of this.faceScanJobIds.values()) jobIds.push(jid);
+    this.searchAbort?.abort();
+    this.searchAbort = null;
+    this.remarkAbort?.abort();
+    this.remarkAbort = null;
+    this.faceBatchAbort?.abort();
+    this.faceBatchAbort = null;
+    this.faceBatchJobId = null;
+    for (const ctrl of this.faceScanAborts.values()) ctrl.abort();
+    this.faceScanAborts.clear();
+    this.faceScanJobIds.clear();
+    for (const ctrl of this.faceMatchAborts.values()) ctrl.abort();
+    this.faceMatchAborts.clear();
+    if (jobIds.length) this.cancelServerFaceJobs(jobIds);
+  }
+
   beginGraph() {
     invalidateGraphOpen();
     this.version++;
+    this.clearTaskControllers();
     this.work.abort();
     this.work = new AbortController();
     this.stopQueuePolling();
@@ -873,6 +1396,11 @@ export class GraphController {
     this.saving = false;
 
     this.remark.busy = false;
+    this.faceScanBusyIds.clear();
+    this.faceMatchBusyIds.clear();
+    this.faceBatch = { busy: false, done: 0, total: 0 };
+    this.abortNotice = "";
+    this.selectedNodeIds.clear();
     this.linkSource = null;
   }
   isCurrent(version: number) {
@@ -898,6 +1426,10 @@ export class GraphController {
       lastSearched: this.lastSearched,
       disabledPlatforms: this.disabledPlatforms,
       selected: this.selected,
+      selectedNodeIds: this.selectedNodeIds,
+      selectedNodes: this.selectedNodes,
+      selectedCount: this.selectedCount,
+      selectedSocialCount: this.selectedSocialCount,
       searchFailedMsg: this.searchFailedMsg,
       platformKeywords: this.platformKeywords,
       editingPlatform: this.editingPlatform,
@@ -912,6 +1444,10 @@ export class GraphController {
       expandBusyIds: this.expandBusyIds,
       faceMatchBusyIds: this.faceMatchBusyIds,
       faceScanBusyIds: this.faceScanBusyIds,
+      faceBatch: this.faceBatch,
+      faceBatchMsg: this.faceBatchMsg,
+      abortNotice: this.abortNotice,
+      hasRunningTask: this.hasRunningTask,
       selectedFaces: this.selectedFaces,
       viewFilter: this.viewFilter,
       layoutMode: this.layoutMode,
@@ -970,7 +1506,9 @@ export class GraphController {
     Object.assign(this, { [key]: value });
     if (key === "viewFilter") {
       this.selected = null;
-      this.render();
+      this.selectedNodeIds.clear();
+      this.syncFrozenPositions();
+      this.refreshChart();
     }
     this.publish();
   }
@@ -986,7 +1524,8 @@ export class GraphController {
   }
   restoreHidden() {
     this.hiddenNodeIds.clear();
-    this.render();
+    this.syncFrozenPositions();
+    this.refreshChart();
     void this.persistGraph({ quiet: true });
     this.publish();
   }
@@ -998,6 +1537,14 @@ export class GraphController {
     this.chart.on("click", (params) =>
       this.run(() => this.onChartClick(params as unknown as ChartClick)),
     );
+    // 点击画布空白处清空多选（跳过刚结束框选的尾随 click）
+    this.chart.getZr().on("click", (evt: { target?: unknown }) => {
+      if (evt.target) return;
+      if (Date.now() < this.suppressCanvasClickUntil) return;
+      if (this.selectedNodeIds.size) {
+        this.run(() => this.clearSelection());
+      }
+    });
     this.ro = new ResizeObserver(() => this.chart?.resize());
     this.ro.observe(stage);
     this.unsubscribe = useAppStore.subscribe((next, prev) => {
@@ -1018,6 +1565,7 @@ export class GraphController {
   dispose() {
     this.disposed = true;
     this.version++;
+    this.clearTaskControllers();
     this.work.abort();
     this.stopQueuePolling();
     this.unsubscribe?.();

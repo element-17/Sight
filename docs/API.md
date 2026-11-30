@@ -53,13 +53,18 @@ REST 层是唯一把异常转 JSON 的边界，失败返回 `{"code": -1, "messa
 | GET | `/graph/search?keyword=xxx` | 跨平台搜索生成关系图；`keywords`（JSON 对象）给单平台指定专属搜索词，`platforms` 限定平台，`limit`（3~20），`refresh=1` 跳过 30 分钟搜索缓存 |
 | POST | `/graph/expand/enqueue` | 展开任务批量入队，body `{"graph_id"?, "items": [{platform, uid, ...}]}`；同图同 uid 自动去重，返回 `{queued, duplicates, rejected}` |
 | GET | `/graph/expand/results?graph_id=xxx` | 增量轮询展开结果，`since_id` 续拉；返回 `results / cursor / pending / paused` |
-| POST | `/graph/expand/stop` | 停止排队任务，body `{"graph_id", "platform"?}`（可选限单平台；执行中任务照常完成） |
+| POST | `/graph/expand/stop` | 中断展开任务（取消排队任务并协作中断执行中任务），body `{"graph_id", "platform"?, "uid"?}` 或 `{"all": true}` |
 | POST | `/graph/expand/resume` | 恢复熔断暂停的平台队列，body `{"platform"?}`，为空恢复全部 |
 | GET | `/graph/expand/status` | 各平台队列状态（排队/执行/暂停原因/账号占用） |
 | POST | `/graph/refresh_nodes` | 批量重拉节点最新资料（修正大V判定），body `{"nodes": [{platform, uid}, ...]}`，单次 ≤300 |
 | POST | `/graph/save` | 按名称保存图谱（同名覆盖） |
 | GET | `/graph/saved[/<id>]` | 已保存图谱列表 / 完整数据 |
 | DELETE | `/graph/saved/<id>` | 删除已保存图谱 |
+| POST | `/face/scan/node` | 单节点（及可选邻域）自动采集媒体、ONNX 提脸并比对建边（默认异步返回 `job_id`） |
+| POST | `/face/scan/batch` | 全图或框选多节点批量自动收集人脸并矩阵比对建边，body `{"node_ids"?, "graph_id"?, "skip_celebrity"?}` |
+| GET | `/face/scan/jobs/<job_id>` | 轮询单节点或批量人脸扫描任务进度与结果 |
+| POST | `/face/scan/jobs/<job_id>/cancel` | 协作中断指定的单节点或批量人脸扫描任务 |
+| POST | `/face/scan/cancel` | 按 `job_id / job_ids / graph_id` 批量协作中断进行中的人脸扫描任务 |
 
 ## QQ音乐扫码登录
 

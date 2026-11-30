@@ -3,10 +3,11 @@
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 0 24px;
+  gap: 14px;
+  padding: 0 22px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
 }
 
 .topbar-title {
@@ -15,25 +16,46 @@
   gap: 9px;
   font-size: 15px;
   font-weight: 700;
+  letter-spacing: -0.1px;
 }
 
 .title-dot {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: var(--border-strong);
+  box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.04);
 }
 
 .topbar-right {
-  margin-left: auto;
+  margin-inline-start: auto;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
+}
+
+.topbar-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.topbar-sep {
+  display: inline-block;
+  block-size: 18px;
+  border-inline-start: 1px solid var(--border);
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
 }
 
 .topbar-updated {
   font-size: 12px;
   color: var(--text-3);
+  font-variant-numeric: tabular-nums;
 }
 
 .terminal-btn {
@@ -43,21 +65,23 @@
 .terminal-btn.active {
   color: var(--accent);
   border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .term-badge {
   position: absolute;
-  top: -7px;
-  right: -7px;
+  top: -6px;
+  right: -6px;
   min-width: 16px;
   padding: 0 4px;
-  border-radius: 8px;
+  border-radius: 999px;
   background: var(--accent);
   color: #fff;
-  font-size: 10.5px;
+  font-size: 10px;
   line-height: 16px;
   text-align: center;
   font-weight: 600;
+  box-shadow: 0 0 0 2px var(--surface);
 }
 
 .term-badge.err {
@@ -68,7 +92,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-2);
   cursor: pointer;
   user-select: none;

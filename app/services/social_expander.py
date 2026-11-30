@@ -44,7 +44,7 @@ def graph_user_node(pid: str, u: dict):
     return node
 
 
-def expand_social(body: dict, account_sink=None) -> dict:
+def expand_social(body: dict, account_sink=None, cancel_check=None) -> dict:
     """
     展开某用户的社交关系，返回可合并进关系图的 nodes/edges。
 
@@ -100,6 +100,9 @@ def expand_social(body: dict, account_sink=None) -> dict:
     follows_list: list = []
     followers_list: list = []
 
+    def _cancelled() -> bool:
+        return bool(cancel_check and cancel_check())
+
     def _mark_account(name, ad):
         """上报本次请求使用的账号与方向（供队列面板展示"哪个账号在展开哪个方向"）"""
         if account_sink is None:
@@ -111,11 +114,12 @@ def expand_social(body: dict, account_sink=None) -> dict:
 
     def _fetch_via_pool(name, fn_name, limit, offset):
         """通过账号池租借适配器拉取数据；失败记录真实原因，由前端展示，不吞错"""
-        if limit <= 0:
+        if limit <= 0 or _cancelled():
             return [], False, -1
         with pool.lease() as ad:
-            if ad is None:
-                errors[name] = "无可用账号"
+            if ad is None or _cancelled():
+                if ad is None and not _cancelled():
+                    errors[name] = "无可用账号"
                 return [], False, -1
             _mark_account(name, ad)
             try:
@@ -192,8 +196,10 @@ def expand_social(body: dict, account_sink=None) -> dict:
     intercheck_targets = ordered_targets[:intercheck_limit]
 
     def _intercheck(n_uid: str):
+        if _cancelled():
+            return []
         with pool.lease() as ad:
-            if ad is None:
+            if ad is None or _cancelled():
                 return []
             _mark_account("intercheck", ad)
             try:
@@ -208,11 +214,13 @@ def expand_social(body: dict, account_sink=None) -> dict:
         return out
 
     intercheck_edges: list[dict] = []
-    if intercheck_targets:
+    if intercheck_targets and not _cancelled():
         # 线程数随可用账号数扩展（下限 4 兼容旧行为，上限 8）；
         # 每个线程租借不同账号，各账号限速独立，真正并行
         with ThreadPoolExecutor(max_workers=min(8, max(4, pool.size))) as executor:
             for pairs in executor.map(_intercheck, intercheck_targets):
+                if _cancelled():
+                    break
                 for src, dst in pairs:
                     key = (src, dst)
                     if key in edge_keys:
@@ -227,6 +235,7 @@ def expand_social(body: dict, account_sink=None) -> dict:
     return {
         "platform": platform,
         "uid": uid,
+        "cancelled": _cancelled(),
         "counts": {
             "follows": len(follows_list),
             "followers": len(followers_list),

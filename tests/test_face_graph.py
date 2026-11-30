@@ -837,6 +837,226 @@ class FaceRoutesContractTests(unittest.TestCase):
                 self.assertEqual(crop_resp.mimetype, "image/jpeg")
                 crop_resp.close()
 
+    def test_batch_scan_nodes_and_match_route(self):
+        """验证 /api/face/scan/batch 支持显式 node_ids（框选多节点）与全图批量自动提脸比对。"""
+        import time
+
+        gid = self.store.save_graph(
+            "BatchFaceGraph",
+            "Alice",
+            {
+                "keyword": "Alice",
+                "platforms": ["douyin", "bilibili"],
+                "nodes": [
+                    {"id": "douyin:100", "platform": "douyin", "uid": "100", "nickname": "Alice", "fans": 80},
+                    {"id": "bilibili:200", "platform": "bilibili", "uid": "200", "nickname": "AliceB", "fans": 60},
+                    {"id": "douyin:999", "platform": "douyin", "uid": "999", "nickname": "BigStar", "fans": 500000, "verified": True},
+                ],
+                "edges": [],
+            },
+        )
+
+        v_alice = _basis(8, {0: 1.0})
+        fake_bytes = {
+            "https://img.example/b_a1.jpg": b"batch_a1",
+            "https://img.example/b_a2.jpg": b"batch_a2",
+            "https://img.example/b_star.jpg": b"batch_star",
+        }
+        extractor = _FakeExtractor(
+            "batch_test_v1",
+            {
+                b"batch_a1": [
+                    DetectedFace(embedding=v_alice, det_score=0.98, quality_score=0.95, face_index=0, face_count=1),
+                ],
+                b"batch_a2": [
+                    DetectedFace(embedding=_basis(8, {0: 0.99, 1: 0.08}), det_score=0.96, quality_score=0.9, face_index=0, face_count=1),
+                ],
+                b"batch_star": [
+                    DetectedFace(embedding=_basis(8, {2: 1.0}), det_score=0.95, quality_score=0.9, face_index=0, face_count=1),
+                ],
+            },
+        )
+        register_face_extractor(extractor)
+
+        def _fake_fetch_all(platform, uid, store, **_kw):
+            avatars = {
+                ("douyin", "100"): "https://img.example/b_a1.jpg",
+                ("bilibili", "200"): "https://img.example/b_a2.jpg",
+                ("douyin", "999"): "https://img.example/b_star.jpg",
+            }
+            return (
+                {"profile": {"avatar_url": avatars.get((platform, uid), "")}, "playlists": [], "events": []},
+                [],
+            )
+
+        def _fake_dl(url, **_kw):
+            return _FakeCachedMedia(fake_bytes[url])
+
+        with (
+            patch("app.services.face_pipeline.fetch_platform_all", side_effect=_fake_fetch_all),
+            patch("app.services.media_fetcher.download_media", side_effect=_fake_dl),
+        ):
+            # 1. 全图模式：自动跳过 50 万粉认证大V BigStar，仅扫描 2 个普通节点并发现 face_same
+            r = self.client.post(
+                "/api/face/scan/batch",
+                json={"graph_id": gid, "async": True, "skip_celebrity": True},
+            )
+            self.assertEqual(r.status_code, 200)
+            job = r.get_json()["data"]
+            for _ in range(50):
+                jr = self.client.get(f"/api/face/scan/jobs/{job['job_id']}")
+                job = jr.get_json()["data"]
+                if job["status"] in ("done", "failed"):
+                    break
+                time.sleep(0.05)
+
+            self.assertEqual(job["status"], "done", msg=job.get("error"))
+            res = job["result"]
+            self.assertEqual(res["scanned_nodes"], 2)
+            self.assertEqual(res["new_faces"], 2)
+            self.assertTrue(
+                any(
+                    e["relation"] == "face_same"
+                    and {e["source"], e["target"]} == {"douyin:100", "bilibili:200"}
+                    for e in res["discovered_edges"]
+                )
+            )
+
+            # 2. 框选显式 node_ids 模式：默认 skip_celebrity=False，显式选中的大V也会被扫描
+            r_sel = self.client.post(
+                "/api/face/scan/batch",
+                json={"node_ids": ["douyin:999"], "graph_id": gid, "async": False},
+            )
+            self.assertEqual(r_sel.status_code, 200)
+            res_sel = r_sel.get_json()["data"]
+            self.assertEqual(res_sel["scanned_nodes"], 1)
+            self.assertEqual(res_sel["new_faces"], 1)
+
+    def test_cancel_running_batch_face_scan_job(self):
+        """验证 POST /api/face/scan/jobs/<job_id>/cancel 可在扫描中途协作中断并保留已提人像。"""
+        import threading
+        import time
+
+        gid = self.store.save_graph(
+            "CancelFaceGraph",
+            "Alice",
+            {
+                "keyword": "Alice",
+                "platforms": ["douyin"],
+                "nodes": [
+                    {"id": "douyin:1", "platform": "douyin", "uid": "1", "nickname": "N1", "fans": 10},
+                    {"id": "douyin:2", "platform": "douyin", "uid": "2", "nickname": "N2", "fans": 20},
+                    {"id": "douyin:3", "platform": "douyin", "uid": "3", "nickname": "N3", "fans": 30},
+                ],
+                "edges": [],
+            },
+        )
+
+        extractor = _FakeExtractor(
+            "cancel_test_v1",
+            {
+                b"c1": [DetectedFace(embedding=_basis(8, {0: 1.0}), det_score=0.95, quality_score=0.9, face_index=0, face_count=1)],
+                b"c2": [DetectedFace(embedding=_basis(8, {1: 1.0}), det_score=0.95, quality_score=0.9, face_index=0, face_count=1)],
+                b"c3": [DetectedFace(embedding=_basis(8, {2: 1.0}), det_score=0.95, quality_score=0.9, face_index=0, face_count=1)],
+            },
+        )
+        register_face_extractor(extractor)
+
+        node1_started = threading.Event()
+        allow_node1_finish = threading.Event()
+        fetched_uids: list[str] = []
+
+        def _fake_fetch_all(platform, uid, store, **_kw):
+            fetched_uids.append(uid)
+            if uid == "1":
+                node1_started.set()
+                allow_node1_finish.wait(timeout=3.0)
+            return (
+                {"profile": {"avatar_url": f"https://img.example/c{uid}.jpg"}, "playlists": [], "events": []},
+                [],
+            )
+
+        def _fake_dl(url, **_kw):
+            suffix = url.rsplit("/c", 1)[-1].split(".")[0]
+            return _FakeCachedMedia(f"c{suffix}".encode("ascii"))
+
+        with (
+            patch("app.services.face_pipeline.fetch_platform_all", side_effect=_fake_fetch_all),
+            patch("app.services.media_fetcher.download_media", side_effect=_fake_dl),
+        ):
+            r = self.client.post(
+                "/api/face/scan/batch",
+                json={"node_ids": ["douyin:1", "douyin:2", "douyin:3"], "graph_id": gid, "async": True},
+            )
+            self.assertEqual(r.status_code, 200)
+            job_id = r.get_json()["data"]["job_id"]
+            self.assertTrue(node1_started.wait(timeout=3.0), "node 1 should start fetching")
+
+            cr = self.client.post(f"/api/face/scan/jobs/{job_id}/cancel")
+            self.assertEqual(cr.status_code, 200)
+            allow_node1_finish.set()
+
+            job = None
+            for _ in range(60):
+                jr = self.client.get(f"/api/face/scan/jobs/{job_id}")
+                job = jr.get_json()["data"]
+                if job["status"] in ("cancelled", "done", "failed"):
+                    break
+                time.sleep(0.03)
+
+            self.assertIsNotNone(job)
+            self.assertEqual(job["status"], "cancelled")
+            self.assertTrue(job["result"]["cancelled"])
+            # 应在节点 1 之后立刻中断，不再抓取节点 2 和节点 3
+            self.assertEqual(fetched_uids, ["1"])
+
+            # 批量取消接口也应返回 200
+            cr_all = self.client.post("/api/face/scan/cancel", json={"graph_id": gid})
+            self.assertEqual(cr_all.status_code, 200)
+            self.assertEqual(cr_all.get_json()["data"]["cancelled"], 0)
+
+    def test_expand_social_cooperative_cancel(self):
+        """验证 expand_social 在 cancel_check 返回 True 时立即跳过后续拉取与邻居互查。"""
+        from contextlib import contextmanager
+        from app.services.social_expander import expand_social
+
+        intercheck_called = []
+
+        class _StubAdapter:
+            def get_follows(self, uid, limit, offset=0):
+                if uid != "u1":
+                    intercheck_called.append(uid)
+                return [{"uid": "u2", "nickname": "N2"}], False, 1
+
+            def get_followers(self, uid, limit, offset=0):
+                return [], False, 0
+
+        class _StubPool:
+            size = 1
+
+            @contextmanager
+            def lease(self):
+                yield _StubAdapter()
+
+            def label_for(self, _ad):
+                return "主账号"
+
+        cancelled = {"flag": False}
+
+        def _check():
+            return cancelled["flag"]
+
+        with patch("app.services.social_expander.get_pool", return_value=_StubPool()):
+            # 预先触发中断：应直接跳过拉取与互查并返回 cancelled=True
+            cancelled["flag"] = True
+            res = expand_social(
+                {"platform": "douyin", "uid": "u1", "follows_limit": 10, "followers_limit": 10},
+                cancel_check=_check,
+            )
+            self.assertTrue(res["cancelled"])
+            self.assertEqual(res["nodes"], [])
+            self.assertEqual(intercheck_called, [])
+
 
 if __name__ == "__main__":
     unittest.main()
