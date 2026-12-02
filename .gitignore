@@ -51,7 +51,8 @@ reference/
 # 临时文件
 tmp/
 
-# Frontend test artifacts
+# Frontend build & test artifacts
+/app/web/
 frontend/test-results/
 frontend/playwright-report/
 

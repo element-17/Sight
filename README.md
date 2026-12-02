@@ -118,9 +118,16 @@ flowchart TD
 - **Python** `3.10+`
 - **Node.js** `22.12+`（前端构建与运行时依赖）
 
-#### 启动后端与托管界面
+#### 构建前端并启动服务
 
 ```bash
+# 1. 构建前端生产产物至 app/web/（该目录不纳入 Git 追踪）
+cd frontend
+npm ci
+npm run build
+cd ..
+
+# 2. 启动 Python 后端与托管界面
 python -m venv .venv
 .venv\Scripts\activate          # Windows；macOS/Linux 使用 source .venv/bin/activate
 pip install -r requirements.txt
@@ -178,7 +185,7 @@ Sight/
 │   ├── services/                # platform_fetcher、search_service、timeline、social_expander、expand_queue、log_hub
 │   ├── data/store.py            # SQLite 快照 / 时间线 / 图谱 / 任务状态存储
 │   ├── credentials/             # 本地凭证管理
-│   └── web/                     # 前端生产构建静态产物
+│   └── web/                     # 前端生产构建静态产物（npm run build 生成，Git 忽略）
 ├── frontend/src/                # React 19 + TS + Zustand + ECharts 6 前端源码
 ├── tests/                       # 后端契约与单元测试（GitHub Actions CI 自动执行）
 ├── docs/                        # API 契约、架构开发手册与调研文档
