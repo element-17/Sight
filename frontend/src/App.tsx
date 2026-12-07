@@ -20,6 +20,7 @@ import {
 } from "./store";
 const ViewGraph = lazy(() => import("./components/ViewGraph"));
 const ViewAgent = lazy(() => import("./components/ViewAgent"));
+const ViewIntel = lazy(() => import("./components/ViewIntel"));
 
 export default function App() {
   const { view, accountModal, qrOpen, llmModalOpen } = useAppStore(
@@ -66,6 +67,17 @@ export default function App() {
               }
             >
               <ViewAgent />
+            </Suspense>
+          ) : view === "intel" ? (
+            <Suspense
+              fallback={
+                <div className="page-loading">
+                  <span className="spinner" />
+                  正在加载长期情报库…
+                </div>
+              }
+            >
+              <ViewIntel />
             </Suspense>
           ) : (
             <ViewPlatform key={view} platformId={view} />

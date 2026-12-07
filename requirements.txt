@@ -22,6 +22,8 @@ langchain-google-genai>=2.0
 numpy>=2.0
 opencv-python-headless>=4.10
 onnxruntime>=1.20
+# 可选：情报库 SQLite 原生向量检索加速（未安装时自动无缝降级为 NumPy / 纯 Python 精确余弦检索）
+# sqlite-vec>=0.1.6
 # 可选：QQ音乐扫码登录（app/services/qqmusic_qr_login.py）依赖 Playwright，
 # 未安装时该功能会提示 "Playwright 未安装"，其余功能不受影响
 # playwright>=1.40

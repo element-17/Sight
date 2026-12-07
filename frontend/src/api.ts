@@ -43,8 +43,10 @@ export const api = {
   ) => request<T>(path, { params, method: "POST", body, signal }),
   put: <T>(path: string, body: unknown = {}, signal?: AbortSignal) =>
     request<T>(path, { method: "PUT", body, signal }),
-  del: <T>(path: string, signal?: AbortSignal) =>
-    request<T>(path, { method: "DELETE", signal }),
+  patch: <T>(path: string, body: unknown = {}, signal?: AbortSignal) =>
+    request<T>(path, { method: "PATCH", body, signal }),
+  del: <T>(path: string, params?: Params, signal?: AbortSignal) =>
+    request<T>(path, { method: "DELETE", params, signal }),
 };
 export const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);

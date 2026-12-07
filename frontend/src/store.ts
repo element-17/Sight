@@ -89,6 +89,8 @@ interface AppState {
   activeAgentId: string | null;
   agentSessionsError: string;
   llmModalOpen: boolean;
+  activeIntelEntityId: string | null;
+  intelNewCollisions: number;
 }
 export const useAppStore = create<AppState>(() => ({
   view: "netease",
@@ -122,6 +124,8 @@ export const useAppStore = create<AppState>(() => ({
   activeAgentId: null,
   agentSessionsError: "",
   llmModalOpen: false,
+  activeIntelEntityId: null,
+  intelNewCollisions: 0,
 }));
 const get = useAppStore.getState;
 const patch = useAppStore.setState;
@@ -139,6 +143,7 @@ function validView(value: string): value is ViewId {
     value === "timeline" ||
     value === "graph" ||
     value === "agent" ||
+    value === "intel" ||
     isPlatformId(value)
   );
 }
@@ -450,6 +455,23 @@ export function openAgentSession(id: string | null) {
   patch({ activeAgentId: id });
   if (get().view !== "agent") setView("agent");
 }
+export function openIntelEntity(entityId: string | null) {
+  patch({ activeIntelEntityId: entityId });
+  if (get().view !== "intel") setView("intel");
+}
+export function setActiveIntelEntityId(entityId: string | null) {
+  patch({ activeIntelEntityId: entityId });
+}
+export async function refreshIntelSummary() {
+  try {
+    const res = await api.get<{ stats: { new_collisions?: number } }>(
+      "/intel/overview",
+    );
+    patch({ intelNewCollisions: Number(res.stats?.new_collisions || 0) });
+  } catch {
+    /* Optional background badge refresh. */
+  }
+}
 export async function removeAgentSession(id: string) {
   try {
     await api.del(`/agent/sessions/${id}`);
@@ -535,6 +557,7 @@ export function initStore() {
     loadCurrentView();
     void loadSavedGraphs();
     void loadAgentSessions();
+    void refreshIntelSummary();
     void refreshQueues();
     for (const platform of PLATFORMS) {
       if (disposed) return;

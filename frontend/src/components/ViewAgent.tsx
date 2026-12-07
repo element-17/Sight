@@ -15,8 +15,10 @@ import { PLATFORMS, PLATFORM_MAP } from "../platforms";
 import {
   loadAgentSessions,
   loadSavedGraphs,
+  openIntelEntity,
   openLlmModal,
   openSavedGraph,
+  refreshIntelSummary,
   setActiveAgentId,
   useAppStore,
 } from "../store";
@@ -26,6 +28,8 @@ import type {
   AgentSessionDetail,
   AgentStatus,
   AgentStreamEvent,
+  IntelCollision,
+  IntelEntityDetail,
   LlmConfig,
   PlatformId,
 } from "../types";
@@ -98,6 +102,11 @@ export default function ViewAgent() {
   const [chatInput, setChatInput] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
 
+  // 情报库联动：当前侧写关联的实体 ID 与跨目标自动撞库线索
+  const [linkedEntityId, setLinkedEntityId] = useState("");
+  const [linkedCollisions, setLinkedCollisions] = useState<IntelCollision[]>([]);
+  const [syncingIntel, setSyncingIntel] = useState(false);
+
   const lastSeqRef = useRef(0);
   const evidenceRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -114,6 +123,53 @@ export default function ViewAgent() {
   useEffect(() => {
     if (!llmModalOpen) void refreshLlmConfig();
   }, [llmModalOpen, refreshLlmConfig]);
+
+  // 会话完成后拉取情报库已关联的跨目标碰撞线索
+  const refreshSessionCollisions = useCallback(async (sid: string) => {
+    try {
+      const res = await api.get<{
+        entity_id: string;
+        collisions: IntelCollision[];
+      }>("/intel/collisions", { session_id: sid, limit: 10 });
+      setLinkedEntityId(res.entity_id || "");
+      setLinkedCollisions(
+        (res.collisions || []).filter((c) => c.status !== "dismissed"),
+      );
+    } catch {
+      setLinkedEntityId("");
+      setLinkedCollisions([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (session?.id && (session.status === "done" || session.report_markdown)) {
+      void refreshSessionCollisions(session.id);
+    } else {
+      setLinkedEntityId("");
+      setLinkedCollisions([]);
+    }
+  }, [session?.id, session?.status, session?.report_markdown, refreshSessionCollisions]);
+
+  async function handleSyncToIntelVault() {
+    if (!session?.id) return;
+    setSyncingIntel(true);
+    try {
+      const ent = await api.post<IntelEntityDetail>(
+        `/intel/entities/sync-session/${session.id}`,
+        { run_collisions: true },
+      );
+      setLinkedEntityId(ent.id);
+      setLinkedCollisions(
+        (ent.collisions || []).filter((c) => c.status !== "dismissed"),
+      );
+      void refreshIntelSummary();
+      openIntelEntity(ent.id);
+    } catch (e) {
+      setStreamError(`沉淀情报库失败：${errorMessage(e)}`);
+    } finally {
+      setSyncingIntel(false);
+    }
+  }
 
   // 初次进入时默认带入面板已绑定的非空 UIDs
   useEffect(() => {
@@ -887,14 +943,33 @@ export default function ViewAgent() {
                 </>
               )}
               {session.report_markdown ? (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={handleExportMarkdown}
-                >
-                  <Icon name="download" size={12} />
-                  导出 Markdown
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={syncingIntel}
+                    onClick={() => {
+                      if (linkedEntityId) openIntelEntity(linkedEntityId);
+                      else void handleSyncToIntelVault();
+                    }}
+                    title="在长期情报库查看该实体的双时态演化、自动撞库与多目标对比"
+                  >
+                    <Icon name="database" size={12} />
+                    {syncingIntel
+                      ? "沉降中…"
+                      : linkedEntityId
+                        ? "打开实体活档案"
+                        : "沉降入情报库"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleExportMarkdown}
+                  >
+                    <Icon name="download" size={12} />
+                    导出 Markdown
+                  </button>
+                </>
               ) : null}
             </div>
           </section>
@@ -967,6 +1042,68 @@ export default function ViewAgent() {
                     确认所选账号并继续侧写（已选{" "}
                     {Object.keys(confirmSelection).length} 个平台）
                   </button>
+                </section>
+              ) : null}
+
+              {/* 情报库跨目标自动碰撞告警卡片 */}
+              {linkedEntityId && linkedCollisions.length > 0 ? (
+                <section className={`card ${cx("meta-card")}`}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      flexWrap: "wrap",
+                      marginBottom: 8,
+                    }}
+                  >
+                    <strong
+                      style={{
+                        fontSize: 13.5,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                      }}
+                    >
+                      <Icon name="zap" size={14} />
+                      情报库自动撞库发现 {linkedCollisions.length} 条跨目标关联线索
+                    </strong>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => openIntelEntity(linkedEntityId)}
+                    >
+                      前往情报库处置
+                    </button>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 6,
+                    }}
+                  >
+                    {linkedCollisions.slice(0, 3).map((col) => (
+                      <div
+                        key={col.id}
+                        style={{
+                          padding: "8px 10px",
+                          borderRadius: 8,
+                          background: "var(--bg)",
+                          border: "1px solid var(--border)",
+                          fontSize: 12.5,
+                        }}
+                      >
+                        <div style={{ fontWeight: 600 }}>
+                          {col.title} · 匹配度 {Math.round(col.score * 100)}%
+                        </div>
+                        <div style={{ color: "var(--text-2)", marginTop: 2 }}>
+                          {col.summary}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </section>
               ) : null}
 

@@ -312,6 +312,25 @@ def load_effective_config(overrides: Optional[dict[str, Any]] = None) -> dict[st
         file_cfg.get("enable_multimodal", os.environ.get("SIGHT_LLM_MULTIMODAL")),
         True,
     )
+    embedding_provider = (
+        _normalize_provider(
+            file_cfg.get("embedding_provider") or os.environ.get("SIGHT_EMBEDDING_PROVIDER")
+        )
+        or (provider if provider in (PROVIDER_GEMINI, PROVIDER_OPENAI) else PROVIDER_OPENAI)
+    )
+    embedding_model = str(
+        file_cfg.get("embedding_model") or os.environ.get("SIGHT_EMBEDDING_MODEL") or ""
+    ).strip()
+    embedding_base_url = str(
+        file_cfg.get("embedding_base_url") or os.environ.get("SIGHT_EMBEDDING_BASE_URL") or ""
+    ).strip()
+    if not embedding_base_url and embedding_provider == provider:
+        embedding_base_url = base_url
+    embedding_api_key = str(
+        file_cfg.get("embedding_api_key") or os.environ.get("SIGHT_EMBEDDING_API_KEY") or ""
+    ).strip()
+    if not embedding_api_key and embedding_provider == provider:
+        embedding_api_key = api_key
 
     if overrides:
         if "base_url" in overrides and overrides["base_url"] is not None:
@@ -335,12 +354,35 @@ def load_effective_config(overrides: Optional[dict[str, Any]] = None) -> dict[st
             timeout = _clamp_int(overrides["timeout"], 10, 300, timeout)
         if "enable_multimodal" in overrides and overrides["enable_multimodal"] is not None:
             enable_multimodal = _parse_bool(overrides["enable_multimodal"], enable_multimodal)
+        if "embedding_model" in overrides and overrides["embedding_model"] is not None:
+            embedding_model = str(overrides["embedding_model"]).strip()
+        if "embedding_base_url" in overrides and overrides["embedding_base_url"] is not None:
+            embedding_base_url = str(overrides["embedding_base_url"]).strip()
+        if "embedding_api_key" in overrides and overrides["embedding_api_key"] is not None:
+            embedding_api_key = str(overrides["embedding_api_key"]).strip()
+        if overrides.get("embedding_provider"):
+            ep = _normalize_provider(overrides.get("embedding_provider"))
+            if ep:
+                embedding_provider = ep
 
     local_endpoint = (provider == PROVIDER_OPENAI) and _is_local_base_url(base_url)
     if provider in (PROVIDER_GEMINI, PROVIDER_ANTHROPIC):
         configured = bool(model and api_key)
     else:
         configured = bool(base_url and model and (api_key or local_endpoint))
+
+    emb_local = (embedding_provider == PROVIDER_OPENAI) and _is_local_base_url(embedding_base_url)
+    embedding_configured = bool(
+        embedding_model
+        and (
+            (embedding_provider == PROVIDER_GEMINI and embedding_api_key)
+            or (
+                embedding_provider == PROVIDER_OPENAI
+                and embedding_base_url
+                and (embedding_api_key or emb_local)
+            )
+        )
+    )
 
     return {
         "provider": provider,
@@ -356,6 +398,11 @@ def load_effective_config(overrides: Optional[dict[str, Any]] = None) -> dict[st
         "supports_video": (provider == PROVIDER_GEMINI) and enable_multimodal,
         "is_local": local_endpoint,
         "configured": configured,
+        "embedding_provider": embedding_provider,
+        "embedding_model": embedding_model,
+        "embedding_base_url": embedding_base_url,
+        "embedding_api_key": embedding_api_key,
+        "embedding_configured": embedding_configured,
     }
 
 
@@ -377,6 +424,10 @@ def get_public_config() -> dict[str, Any]:
         "api_key_source": cfg["api_key_source"],
         "is_local": cfg["is_local"],
         "configured": cfg["configured"],
+        "embedding_provider": cfg["embedding_provider"],
+        "embedding_model": cfg["embedding_model"],
+        "embedding_base_url": cfg["embedding_base_url"],
+        "embedding_configured": cfg["embedding_configured"],
         "presets": LLM_PRESETS,
     }
 
@@ -451,7 +502,20 @@ def save_llm_config(payload: dict[str, Any]) -> dict[str, Any]:
                 payload.get("enable_multimodal", existing.get("enable_multimodal")),
                 True,
             ),
+            "embedding_provider": str(
+                payload.get("embedding_provider", existing.get("embedding_provider") or "")
+            ).strip(),
+            "embedding_model": str(
+                payload.get("embedding_model", existing.get("embedding_model") or "")
+            ).strip(),
+            "embedding_base_url": str(
+                payload.get("embedding_base_url", existing.get("embedding_base_url") or "")
+            ).strip(),
         }
+        if payload.get("embedding_api_key") is not None:
+            new_cfg["embedding_api_key"] = str(payload.get("embedding_api_key") or "").strip()
+        elif existing.get("embedding_api_key"):
+            new_cfg["embedding_api_key"] = str(existing.get("embedding_api_key") or "").strip()
 
         if payload.get("clear_api_key"):
             new_cfg["api_key"] = ""

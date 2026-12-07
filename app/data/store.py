@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 from app.data.graph_store import GraphFaceStoreMixin
+from app.data.intel_store import IntelStoreMixin
 from app.paths import get_runtime_dir
 
 # 数据库路径（源码运行在项目根目录；打包运行在可执行文件同级目录）
@@ -39,7 +40,7 @@ def _now_iso() -> str:
     return datetime.now(CST).isoformat(timespec="seconds")
 
 
-class DataStore(GraphFaceStoreMixin):
+class DataStore(GraphFaceStoreMixin, IntelStoreMixin):
     """数据持久化存储"""
 
     def __init__(self, db_path: Path = None):
@@ -154,6 +155,7 @@ class DataStore(GraphFaceStoreMixin):
                 ON agent_profiles(updated_at DESC)
             """)
             self._init_graph_face_schema(conn)
+            self._init_intel_schema(conn)
             conn.commit()
 
     # ==================== 哈希计算 ====================

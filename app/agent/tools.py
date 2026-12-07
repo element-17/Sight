@@ -1932,6 +1932,183 @@ def exec_compare_videos(
         )
 
 
+def exec_search_local_archive(
+    store: DataStore,
+    query: str,
+    platform: str = "",
+    uid: str = "",
+    limit: int = 10,
+) -> ToolExecResult:
+    """
+    混合检索本地情报库（SQLite FTS5 + 特征词元 + sqlite-vec/NumPy 向量 RRF 融合）：
+    突破单次摘要 Top20 截断，从全量历史快照、时间线、社交节点与既往档案中召回特定线索。
+    """
+    from app.services.intel import hybrid_search, index_account_snapshots
+
+    q = str(query or "").strip()
+    if not q:
+        return ToolExecResult(
+            ok=False,
+            summary_text="缺少检索关键词",
+            error_kind="invalid_arg",
+            error="query 不能为空",
+        )
+    pid = str(platform or "").strip()
+    u = str(uid or "").strip()
+    lim = max(1, min(20, int(limit or 10)))
+
+    try:
+        # 若指定账号尚未建立分块索引，按需即时索引其全量本地快照与时间线
+        if pid and u:
+            existing = store.list_intel_chunks(platform=pid, uid=u, limit=1)
+            if not existing:
+                ent = store.find_entity_by_account(pid, u)
+                index_account_snapshots(store, pid, u, entity_id=ent["id"] if ent else "", embed=False)
+        res = hybrid_search(
+            store,
+            q,
+            platform=pid or None,
+            uid=u or None,
+            limit=lim,
+        )
+        hits = res.get("hits") or []
+        ev_items = []
+        for h in hits[:5]:
+            ev_items.append(
+                {
+                    "platform": h.get("platform") or "multi",
+                    "platform_name": h.get("platform_name") or "本地情报库",
+                    "uid": h.get("uid") or h.get("entity_id") or "archive",
+                    "category": f"local_archive_{h.get('source_type') or 'chunk'}",
+                    "title": f"本地归档命中：{h.get('title') or q}",
+                    "snippet": str(h.get("snippet") or "")[:360],
+                    "url": str((h.get("meta") or {}).get("url") or ""),
+                    "timestamp": str(h.get("event_time") or ""),
+                }
+            )
+        return ToolExecResult(
+            ok=True,
+            summary_text=f"本地混合检索「{q}」命中 {len(hits)} 条历史记录 ({res.get('backend')})",
+            data={
+                "query": q,
+                "backend": res.get("backend"),
+                "hit_count": len(hits),
+                "hits": [
+                    {
+                        "entity_name": h.get("entity_name"),
+                        "platform": h.get("platform"),
+                        "uid": h.get("uid"),
+                        "source_type": h.get("source_type"),
+                        "title": h.get("title"),
+                        "snippet": h.get("snippet"),
+                        "score": h.get("score"),
+                        "match_sources": h.get("match_sources"),
+                        "event_time": h.get("event_time"),
+                    }
+                    for h in hits
+                ],
+            },
+            evidence_items=ev_items,
+        )
+    except Exception as e:
+        err = str(e)
+        return ToolExecResult(
+            ok=False,
+            summary_text=f"本地混合检索失败: {err}",
+            error_kind=classify_error(err),
+            error=err,
+        )
+
+
+def exec_check_entity_collisions(
+    store: DataStore,
+    confirmed_accounts: Optional[dict[str, str]] = None,
+) -> ToolExecResult:
+    """
+    跨档案碰撞检查：检测当前调查目标与情报库既有实体/未归档节点之间是否存在
+    共同非大V联系人、人脸撞脸/同框、稀有线索词重合或疑似跨平台小号。
+    """
+    from app.services.intel import enrich_collisions_with_names, run_entity_collisions
+
+    accounts = {
+        str(k).strip(): str(v).strip()
+        for k, v in (confirmed_accounts or {}).items()
+        if str(k).strip() and str(v).strip()
+    }
+    if not accounts:
+        return ToolExecResult(
+            ok=True,
+            summary_text="暂无已绑定账号，跳过跨档案碰撞检查",
+            data={"entity_id": "", "collisions": []},
+        )
+    try:
+        ent = None
+        for pid, u in accounts.items():
+            ent = store.find_entity_by_account(pid, u)
+            if ent:
+                break
+        if not ent:
+            return ToolExecResult(
+                ok=True,
+                summary_text="当前目标尚未沉淀至实体情报库（侧写完成后将自动建档并触发全库碰撞）",
+                data={"entity_id": "", "collisions": []},
+            )
+        scan = run_entity_collisions(store, ent["id"])
+        rows = enrich_collisions_with_names(
+            store,
+            store.list_entity_collisions(entity_id=ent["id"], status="all", limit=20),
+        )
+        active_rows = [r for r in rows if r.get("status") != "dismissed"]
+        ev_items = []
+        if active_rows:
+            preview = "；".join(f"{r['title']}({r['score']:.2f}): {r['summary']}" for r in active_rows[:4])
+            ev_items.append(
+                {
+                    "platform": "multi",
+                    "platform_name": "跨档案情报库",
+                    "uid": ent["id"],
+                    "category": "entity_collision",
+                    "title": f"情报库跨目标碰撞线索（{len(active_rows)} 条）",
+                    "snippet": preview[:480],
+                    "url": "",
+                    "timestamp": "",
+                }
+            )
+        return ToolExecResult(
+            ok=True,
+            summary_text=f"跨档案碰撞检查完成：命中 {len(active_rows)} 条关联线索（本次新检测 {scan['detected']} 条）",
+            data={
+                "entity_id": ent["id"],
+                "entity_name": ent["name"],
+                "collision_count": len(active_rows),
+                "collisions": [
+                    {
+                        "type": r["collision_type"],
+                        "score": r["score"],
+                        "status": r["status"],
+                        "title": r["title"],
+                        "summary": r["summary"],
+                        "target_name": (
+                            r["entity_b_info"]["name"]
+                            if r["entity_a"] == ent["id"]
+                            else r["entity_a_info"]["name"]
+                        ),
+                    }
+                    for r in active_rows[:12]
+                ],
+            },
+            evidence_items=ev_items,
+        )
+    except Exception as e:
+        err = str(e)
+        return ToolExecResult(
+            ok=False,
+            summary_text=f"跨档案碰撞检查失败: {err}",
+            error_kind=classify_error(err),
+            error=err,
+        )
+
+
 # ==================== LangChain Tool Schema 绑定 + 统一调度 ====================
 
 
@@ -2084,6 +2261,23 @@ def build_tool_schemas(store: DataStore) -> list:
         )
         return json.dumps(res.data if res.ok else {"error": res.error}, ensure_ascii=False)
 
+    @tool
+    def search_local_archive(
+        query: str,
+        platform: str = "",
+        uid: str = "",
+        limit: int = 10,
+    ) -> str:
+        """混合检索本地情报库（FTS5 + 特征词元 + sqlite-vec 向量 RRF 融合）：突破 Top20 基线截断，查全目标历史快照、时间线、社交节点及跨档案记录中的特定地名/人物/话题/作品线索。"""
+        res = exec_search_local_archive(store, query=query, platform=platform, uid=uid, limit=limit)
+        return json.dumps(res.data if res.ok else {"error": res.error}, ensure_ascii=False)
+
+    @tool
+    def check_entity_collisions() -> str:
+        """查询当前目标与本地情报库中其他实体档案及未归档图谱节点之间的跨库碰撞线索（共同非大V好友、人脸同人/同框、稀有线索词重合、疑似跨平台小号）。"""
+        res = exec_check_entity_collisions(store)
+        return json.dumps(res.data if res.ok else {"error": res.error}, ensure_ascii=False)
+
     return [
         list_platform_status,
         search_users,
@@ -2098,6 +2292,8 @@ def build_tool_schemas(store: DataStore) -> list:
         inspect_images,
         inspect_video,
         compare_videos,
+        search_local_archive,
+        check_entity_collisions,
     ]
 
 
@@ -2225,6 +2421,19 @@ def dispatch_tool_call(
                 target_uid=str(args.get("target_uid") or ""),
                 focus_keywords=kws if isinstance(kws, list) else None,
                 social_workspace=social_workspace,
+            )
+        elif tool_name == "search_local_archive":
+            res = exec_search_local_archive(
+                store,
+                query=str(args.get("query") or ""),
+                platform=str(args.get("platform") or ""),
+                uid=str(args.get("uid") or ""),
+                limit=int(args.get("limit", 10) or 10),
+            )
+        elif tool_name == "check_entity_collisions":
+            res = exec_check_entity_collisions(
+                store,
+                confirmed_accounts=confirmed_accounts,
             )
         else:
             res = ToolExecResult(

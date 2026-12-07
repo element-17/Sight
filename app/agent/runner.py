@@ -737,6 +737,21 @@ class AgentRunManager:
             error="",
         )
         self._log(f"会话 {session_id} 人物侧写完成 ({final_status})", level="success")
+        # Write-time RAG & 长期情报库沉淀：自动同步至 Entity 活档案、写入双时态事实并执行跨目标撞库
+        if final_status == "done":
+            try:
+                from app.services.intel import sync_session_to_entity
+
+                ent = sync_session_to_entity(self.store, session_id, run_collisions=True, embed=False)
+                if ent:
+                    new_c = int((ent.get("counts") or {}).get("new_collisions") or 0)
+                    self._log(
+                        f"已沉淀至实体档案「{ent['name']}」"
+                        + (f"（发现 {new_c} 条待核查跨目标碰撞线索）" if new_c else ""),
+                        level="info",
+                    )
+            except Exception as sync_err:
+                self._log(f"沉淀情报库实体档案跳过: {sync_err}", level="warn")
         ch.publish("done", status=final_status, session=updated)
 
 

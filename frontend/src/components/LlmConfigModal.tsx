@@ -45,6 +45,7 @@ export default function LlmConfigModal({
   const [maxSteps, setMaxSteps] = useState("8");
   const [temperature, setTemperature] = useState("0.2");
   const [enableMultimodal, setEnableMultimodal] = useState(true);
+  const [embeddingModel, setEmbeddingModel] = useState("");
   const [keyPreview, setKeyPreview] = useState("");
   const [keySource, setKeySource] = useState("none");
   const [isLocal, setIsLocal] = useState(false);
@@ -98,6 +99,7 @@ export default function LlmConfigModal({
         setMaxSteps(String(cfg.max_steps ?? 8));
         setTemperature(String(cfg.temperature ?? 0.2));
         setEnableMultimodal(cfg.enable_multimodal ?? true);
+        setEmbeddingModel(cfg.embedding_model || "");
         setKeyPreview(cfg.api_key_preview || "");
         setKeySource(cfg.api_key_source || "none");
         setIsLocal(Boolean(cfg.is_local));
@@ -179,6 +181,7 @@ export default function LlmConfigModal({
       max_steps: Number(maxSteps) || 8,
       temperature: Number(temperature),
       enable_multimodal: enableMultimodal,
+      embedding_model: embeddingModel.trim(),
     };
     if (apiKey.trim()) payload.api_key = apiKey.trim();
     return payload;
@@ -627,6 +630,28 @@ export default function LlmConfigModal({
                 value={temperature}
                 onChange={(e) => setTemperature(e.currentTarget.value)}
               />
+            </div>
+          </div>
+
+          <div className={cx("field")}>
+            <label htmlFor={`${idPrefix}-embed-model`}>
+              情报库语义向量模型（可选，留空走零配置离线 FTS5 + IDF 模式）
+            </label>
+            <input
+              id={`${idPrefix}-embed-model`}
+              name="embedding_model"
+              type="text"
+              className="input"
+              placeholder={
+                isGemini
+                  ? "如 gemini-embedding-001 或 text-embedding-004"
+                  : "如 text-embedding-3-small / BAAI/bge-m3 / nomic-embed-text"
+              }
+              value={embeddingModel}
+              onChange={(e) => setEmbeddingModel(e.currentTarget.value)}
+            />
+            <div className={cx("hint")}>
+              配置后，情报库将通过 sqlite-vec 自动启用稠密语义向量碰撞与混合检索（默认复用当前 API Key 与 Base URL）。
             </div>
           </div>
 

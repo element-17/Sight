@@ -16,7 +16,7 @@
 ![Vite](https://img.shields.io/badge/Vite-8-646CFF?style=flat-square&logo=vite&logoColor=white)
 ![ECharts](https://img.shields.io/badge/ECharts-6-AA344D?style=flat-square&logo=apacheecharts&logoColor=white)
 ![Zustand](https://img.shields.io/badge/Zustand-5-443E38?style=flat-square)
-![SQLite](https://img.shields.io/badge/SQLite-Snapshot%20Store-003B57?style=flat-square&logo=sqlite&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-FTS5%20%2B%20sqlite--vec-003B57?style=flat-square&logo=sqlite&logoColor=white)
 ![Tests](https://img.shields.io/badge/Tests-Vitest%20%2B%20Playwright-2EAD33?style=flat-square&logo=playwright&logoColor=white)
 
 </div>
@@ -34,6 +34,7 @@
 - **交互式社交关系图谱**：后端按平台隔离异步展开队列（内置速率限制、连续失败 5 次自动熔断与 `skip` 断点续拉），前端基于 **ECharts 6** 增量轮询并动态渲染实体关联网络。
 - **实时运行终端（SSE）**：通过 `log_hub` 环形缓冲实时镜像后端任务与适配器运行状态，借助 Server-Sent Events 推送至前端可视化终端。
 - **AI Agent 原生多模态与智能剪枝图谱侧写（LangGraph + Gemini / Anthropic / OpenAI）**：基于 LangGraph `StateGraph` 与独立 SQLite Checkpointer（支持人工确认 `interrupt()` 与失败断点 `stream(None)` 原地续跑），同时支持 **Google Gemini 原生多模态**、**Anthropic Messages 协议** 与 **OpenAI 兼容接口**，支持一键拉取各协议模型列表；内置 **智能剪枝社交图谱探索器**（先过滤认证大 V、高粉公众账号与机构号，再对高分非大 V 候选做定向 2-hop 三角闭合互查并沉淀为可打开的 ECharts 剪枝子图）、本机防盗链媒体缓存、跨平台视觉基线及多视频公开内容对比工具，输出带 `[E#]` 图文证据溯源与零幻觉校验的深度侧写报告。
+- **长期多目标情报库与 Write-time Hybrid RAG（SQLite FTS5 + sqlite-vec）**：将传统被动问答升级为**面向业务的主动情报工作台**——以一等公民 `Entity` 实体活档案聚合跨平台账号与 `same` 关系边；每次侧写完成或增量核验时自动执行 **Graphiti 风格双时态事实演进**（`valid_at` / `invalid_at` / `superseded_by`，完整保留画像演化轨迹与 Delta Revision）；通过 **四维跨库自动撞库引擎**（过滤大 V 后的共同非大 V 社交同圈、视觉 `face_same`/`co_appear` 撞脸同框、IDF 稀有线索词 + `sqlite-vec` 语义向量碰撞、未归档节点疑似跨平台小号一键归并）主动浮现暗线；内置 **多目标并排对比矩阵（含 BFS 最短社交路径）**、**以人搜人（Lookalike）**、**真实关系图谱社区聚类** 及 **全库三路 RRF 混合检索**（离线零配置开箱可用，配置可选 Embedding 模型后自动启用 `sqlite-vec` 稠密向量加速），并向 LangGraph Agent 暴露 `search_local_archive` 与 `check_entity_collisions` 工具。
 
 ---
 
@@ -51,14 +52,14 @@
 
 ```mermaid
 flowchart LR
-    UI["前端 React 19 + TypeScript + ECharts 6<br/>平台视图 / 时间线 / 关系图谱 / 实时终端"]
+    UI["前端 React 19 + TypeScript + ECharts 6<br/>平台视图 / 情报库 / 时间线 / 关系图谱 / AI 侧写 / 实时终端"]
     API["routes/api.py<br/>REST + SSE 统一入口"]
     POOL["AdapterPool<br/>多凭证租借轮询池"]
     ADP["平台适配器 ×8"]
     CRED["credentials/accounts.json"]
     NET["多平台公开接口"]
-    SVC["services<br/>timeline / social_expander / expand_queue"]
-    DB["data/store.py<br/>SQLite 持久化"]
+    SVC["services<br/>intel(FTS5+vec/撞库/演化) / face / timeline / expand_queue"]
+    DB["data/store.py<br/>SQLite 持久化 (FTS5 + sqlite-vec)"]
     LOG["log_hub<br/>环形缓冲 → SSE"]
 
     UI -->|HTTP / SSE| API
@@ -182,8 +183,8 @@ Sight/
 │   ├── agent/                   # LangGraph 人物侧写 StateGraph、Tools、确定性统计器、SSE Runner 与 LLM 配置
 │   ├── routes/                  # 模块化 REST / SSE Blueprint 路由（统一异常转 JSON 边界）
 │   ├── platforms/               # 适配器抽象基类、AdapterPool 池化管理与 8 平台实现
-│   ├── services/                # platform_fetcher、search_service、timeline、social_expander、expand_queue、log_hub
-│   ├── data/store.py            # SQLite 快照 / 时间线 / 图谱 / 任务状态存储
+│   ├── services/                # intel/(FTS5+vec 混合检索/四维撞库/双时态演化/社区聚类)、face_*、timeline、social_expander、expand_queue、log_hub
+│   ├── data/                    # SQLite 快照 / 时间线 / 规范化图谱 / 人脸向量 / 情报库实体与双时态事实存储
 │   ├── credentials/             # 本地凭证管理
 │   └── web/                     # 前端生产构建静态产物（npm run build 生成，Git 忽略）
 ├── frontend/src/                # React 19 + TS + Zustand + ECharts 6 前端源码
@@ -204,10 +205,25 @@ Sight/
 
 ## 开源致谢
 
-本项目在部分平台接口研究与适配过程中参考了以下开源项目，特此致谢：
+本项目在多平台适配、向量检索、AI Agent 编排以及长期多目标情报库架构设计中直接复用或深度参考了以下优秀开源项目，特此致谢：
 
-| 上游项目 | 许可 | 说明 |
+### 直接复用的核心开源组件
+
+| 开源项目 | 许可 | 在 Sight 中的用途 |
 | :--- | :--- | :--- |
+| [asg017/sqlite-vec](https://github.com/asg017/sqlite-vec) | Apache-2.0 / MIT | 情报库 SQLite 内核级向量余弦相似度检索扩展（`vec_distance_cosine`），未安装时无缝降级 NumPy / 纯 Python |
+| [SQLite FTS5](https://www.sqlite.org/fts5.html) | Public Domain | 内置 `trigram` 全文倒排索引与 BM25 排序，零外部依赖支撑中英文全历史快照与证据混合检索 |
+| [langchain-ai/langgraph](https://github.com/langchain-ai/langgraph) | MIT | AI 侧写智能体状态图编排、人工确认 `interrupt()` 中断与 SQLite 断点续跑 |
+| [apache/echarts](https://github.com/apache/echarts) | Apache-2.0 | 交互式社交关系图谱与 24h 作息热力可视化渲染 |
+
+### 架构思想与平台适配参考
+
+| 上游项目 | 许可 | 借鉴与参考说明 |
+| :--- | :--- | :--- |
+| [getzep/graphiti](https://github.com/getzep/graphiti) | Apache-2.0 | 参考其双时态知识图谱（`valid_at` / `invalid_at` / `superseded_by`）与写入时事实演进/冲突失效机制，实现实体活档案增量演化 |
+| [openaleph/openaleph](https://github.com/openaleph/openaleph) & [alephdata/followthemoney](https://github.com/alephdata/followthemoney) | MIT | 参考其统一 `Entity` 实体档案模型与入库自动交叉撞库（Cross-Referencing）工作流设计 |
+| [OpenCTI-Platform/opencti](https://github.com/OpenCTI-Platform/opencti) | Apache-2.0 | 参考其事件驱动自动富化（Enrichment）与跨节点隐性关联自动写边推理架构 |
+| [microsoft/graphrag](https://github.com/microsoft/graphrag) | MIT | 参考其基于图谱社区发现（Community Detection）生成宏观圈层画像的思路，结合 Sight 真实社交边实现隐性圈层聚类 |
 | [cv-cat/DouYin_Spider](https://github.com/cv-cat/DouYin_Spider) | — | 抖音公开接口适配参考与问题修复 |
 | [cv-cat/Spider_XHS](https://github.com/cv-cat/Spider_XHS) | — | 小红书公开接口适配参考 |
 | [nghuyong/WeiboSpider](https://github.com/nghuyong/WeiboSpider) | MIT | 微博关注/粉丝列表请求构造参考 |

@@ -7,7 +7,7 @@ export type PlatformId =
   | "genshin"
   | "xhs"
   | "github";
-export type ViewId = PlatformId | "timeline" | "graph" | "agent";
+export type ViewId = PlatformId | "timeline" | "graph" | "agent" | "intel";
 export type Numeric = number | string;
 export interface Stat {
   label: string;
@@ -550,6 +550,10 @@ export interface LlmConfig {
   api_key_source: string;
   is_local: boolean;
   configured: boolean;
+  embedding_provider?: string;
+  embedding_model?: string;
+  embedding_base_url?: string;
+  embedding_configured?: boolean;
   presets: LlmPreset[];
 }
 export interface LlmTestResult {
@@ -767,4 +771,285 @@ export interface AgentEventsResponse {
   entries: AgentStreamEvent[];
   last_seq: number;
   running: boolean;
+}
+
+// ==================== 长期多目标情报库 (Intelligence Vault) ====================
+
+export interface IntelStats {
+  entity_count: number;
+  watchlist_count: number;
+  bound_accounts: number;
+  active_claims: number;
+  historical_claims: number;
+  revision_count: number;
+  chunk_count: number;
+  embedding_count: number;
+  new_collisions: number;
+  confirmed_collisions: number;
+  social_node_count: number;
+  social_edge_count: number;
+  face_embedding_count: number;
+  sqlite_vec_available: boolean;
+  fts5_available: boolean;
+}
+
+export interface IntelRetrievalStatus {
+  embedding_configured: boolean;
+  embedding_provider: string;
+  embedding_model: string;
+  vector_backend: string;
+  sqlite_vec_available: boolean;
+  has_numpy: boolean;
+  chunk_count: number;
+  embedding_count: number;
+  retrieval_mode: string;
+}
+
+export interface IntelOverviewResponse {
+  stats: IntelStats;
+  retrieval: IntelRetrievalStatus;
+}
+
+export interface IntelEntityAccount {
+  id: number;
+  entity_id: string;
+  platform: string;
+  uid: string;
+  node_id: string;
+  nickname: string;
+  avatar_url: string;
+  source: string;
+  confidence: number;
+  created_at: string;
+}
+
+export interface IntelEntityCounts {
+  active_claims?: number;
+  history_claims?: number;
+  revision_count?: number;
+  new_collisions?: number;
+  total_collisions?: number;
+  chunk_count?: number;
+}
+
+export interface IntelEntitySummary {
+  id: string;
+  name: string;
+  aliases: string[];
+  tags: string[];
+  headline: string;
+  notes: string;
+  watchlist: boolean;
+  status: string;
+  primary_session_id: string;
+  avatar_url: string;
+  created_at: string;
+  updated_at: string;
+  accounts: IntelEntityAccount[];
+  uids: Record<string, string>;
+  counts: IntelEntityCounts;
+}
+
+export interface IntelClaim {
+  id: string;
+  entity_id: string;
+  dimension: string;
+  fact_key: string;
+  statement: string;
+  confidence: "high" | "medium" | "low" | string;
+  evidence_ids: string[];
+  source_session_id: string;
+  status: "active" | "superseded" | "contradicted" | "retracted" | string;
+  valid_at: string;
+  invalid_at: string;
+  superseded_by: string;
+  created_at: string;
+}
+
+export interface IntelRevisionDelta {
+  summary_text?: string;
+  added_tags?: string[];
+  removed_tags?: string[];
+  new_accounts?: string[];
+  new_claims?: Array<{ dimension: string; statement: string }>;
+  superseded_claims?: Array<{
+    dimension: string;
+    statement: string;
+    superseded_ids?: string[];
+  }>;
+  timeline_highlights?: string[];
+  activity_shift?: {
+    chronotype?: { from: string; to: string };
+    late_night_ratio_delta_pct?: number;
+  };
+}
+
+export interface IntelRevision {
+  id: number;
+  entity_id: string;
+  session_id: string;
+  version: number;
+  headline: string;
+  tags: string[];
+  stats: Record<string, unknown>;
+  delta: IntelRevisionDelta;
+  created_at: string;
+}
+
+export interface IntelCollisionEntityInfo {
+  id: string;
+  name: string;
+  avatar_url: string;
+  headline: string;
+  platform?: string;
+  platform_name?: string;
+  uid?: string;
+}
+
+export type IntelCollisionType =
+  | "shared_social"
+  | "face_match"
+  | "keyword_overlap"
+  | "semantic_overlap"
+  | "identity_suspect"
+  | string;
+
+export interface IntelCollision {
+  id: number;
+  entity_a: string;
+  entity_b: string;
+  target_type: "entity" | "node" | string;
+  collision_type: IntelCollisionType;
+  score: number;
+  title: string;
+  summary: string;
+  evidence: Record<string, unknown>;
+  status: "new" | "confirmed" | "dismissed" | string;
+  created_at: string;
+  updated_at: string;
+  entity_a_info: IntelCollisionEntityInfo;
+  entity_b_info: IntelCollisionEntityInfo;
+}
+
+export interface IntelSimilarEntity {
+  entity_id: string;
+  name: string;
+  avatar_url: string;
+  headline: string;
+  tags: string[];
+  score: number;
+  social_jaccard: number;
+  keyword_cosine: number;
+  semantic_cosine: number | null;
+  shared_contacts_count: number;
+  shared_keywords: string[];
+  reasons: string[];
+}
+
+export interface IntelEntityDetail extends IntelEntitySummary {
+  claims: IntelClaim[];
+  revisions: IntelRevision[];
+  collisions: IntelCollision[];
+  similar_entities: IntelSimilarEntity[];
+}
+
+export interface IntelComparePair {
+  entity_a: { id: string; name: string };
+  entity_b: { id: string; name: string };
+  shortest_path: Array<{ node_id: string; nickname: string; platform: string }>;
+  hops: number | null;
+  shared_contacts: Array<{ node_id: string; nickname: string; platform: string }>;
+  shared_contacts_count: number;
+  shared_keywords: string[];
+  semantic_similarity: number | null;
+  face_matches: Array<{ relation: string; score: number }>;
+}
+
+export interface IntelCompareResponse {
+  entities: Array<{
+    id: string;
+    name: string;
+    avatar_url: string;
+    headline: string;
+    tags: string[];
+    platforms: string[];
+    account_count: number;
+    chronotype: string;
+    peak_hours: number[];
+    clean_contact_count: number;
+    active_claims_count: number;
+    top_tokens: string[];
+  }>;
+  pairs: IntelComparePair[];
+  group_shared_contacts: Array<{
+    node_id: string;
+    nickname: string;
+    platform: string;
+    hit_entities: number;
+  }>;
+  group_shared_keywords: Array<{
+    token: string;
+    hit_entities: number;
+    idf: number;
+  }>;
+}
+
+export interface IntelCommunity {
+  id: string;
+  name: string;
+  size: number;
+  entity_count: number;
+  node_count: number;
+  internal_edges: number;
+  density: number;
+  keywords: string[];
+  entities: Array<{
+    id: string;
+    name: string;
+    avatar_url: string;
+    headline: string;
+    tags: string[];
+  }>;
+  top_nodes: Array<{
+    node_id: string;
+    platform: string;
+    nickname: string;
+    avatar_url: string;
+    signature: string;
+    degree: number;
+  }>;
+}
+
+export interface IntelCommunitiesResponse {
+  communities: IntelCommunity[];
+  total_vertices: number;
+  total_communities: number;
+}
+
+export interface IntelSearchHit {
+  chunk_id: number;
+  chunk_key: string;
+  entity_id: string;
+  entity_name: string;
+  platform: string;
+  platform_name: string;
+  uid: string;
+  node_id: string;
+  source_type: string;
+  title: string;
+  snippet: string;
+  content: string;
+  score: number;
+  vector_similarity: number | null;
+  match_sources: string[];
+  event_time: string;
+  meta: Record<string, unknown>;
+}
+
+export interface IntelSearchResponse {
+  query: string;
+  hits: IntelSearchHit[];
+  backend: string;
+  total: number;
+  sqlite_vec_available?: boolean;
 }

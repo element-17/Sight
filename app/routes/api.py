@@ -10,6 +10,7 @@
   - face_routes.py     /face/status|crop/*|models/prepare|embeddings*|extract|scan/*|match/*|search, /graph/neighbors
   - timeline_routes.py /timeline, /timeline/<id>
   - agent_routes.py    /agent/config*, /agent/sessions*
+  - intel_routes.py    /intel/overview|search|index/rebuild|entities*|claims/*|collisions*|compare|communities
 """
 from app.routes.common import (
     SNAPSHOT_TTL,
@@ -31,6 +32,7 @@ from app.routes import (  # noqa: E402, F401
     agent_routes,
     face_routes,
     graph_routes,
+    intel_routes,
     logs_routes,
     platform_routes,
     timeline_routes,

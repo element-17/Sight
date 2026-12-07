@@ -24,6 +24,7 @@ export default function SideBar() {
       agentSessions: s.agentSessions,
       activeAgentId: s.activeAgentId,
       agentSessionsError: s.agentSessionsError,
+      intelNewCollisions: s.intelNewCollisions,
       platformsMeta: s.platformsMeta,
       platformsMetaError: s.platformsMetaError,
     })),
@@ -98,6 +99,25 @@ export default function SideBar() {
             </button>
           ))}
           <div className={cx("nav-label")}>{"分析"}</div>
+          <button
+            className={cx("nav-item", { active: state.view === "intel" })}
+            onClick={() => {
+              setView("intel");
+            }}
+          >
+            <span className={cx("nav-dot nav-dot-icon")}>
+              <Icon name="database" size={14}></Icon>
+            </span>
+            <span className={cx("nav-name")}>{"情报库"}</span>
+            {state.intelNewCollisions > 0 ? (
+              <span
+                className={cx("nav-badge")}
+                title={`${state.intelNewCollisions} 条待核查跨目标碰撞线索`}
+              >
+                {state.intelNewCollisions}
+              </span>
+            ) : null}
+          </button>
           <button
             className={cx("nav-item", { active: state.view === "timeline" })}
             onClick={() => {
