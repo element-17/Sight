@@ -19,7 +19,36 @@
 ![SQLite](https://img.shields.io/badge/SQLite-FTS5%20%2B%20sqlite--vec-003B57?style=flat-square&logo=sqlite&logoColor=white)
 ![Tests](https://img.shields.io/badge/Tests-Vitest%20%2B%20Playwright-2EAD33?style=flat-square&logo=playwright&logoColor=white)
 
+<br /><br />
+
+<img src="docs/assets/sight-demo.gif" alt="Sight 核心流程演示：多平台关系图谱、AI 人物侧写、长期情报库与时间线" width="96%" />
+
+<sub>核心流程演示：跨平台社交关系图谱 → LangGraph AI 深度侧写与 24h 作息统计 → 长期情报库与四维自动撞库 → 行为时间线 Diff（演示数据均为虚构示例）</sub>
+
 </div>
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/sight-graph.png" alt="交互式多平台社交关系图谱" width="100%" /><br />
+      <sub><b>交互式社交关系图谱</b> · 跨平台同名归并、面部同人与智能剪枝核心圈</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/sight-agent.png" alt="AI Agent 深度人物侧写与 24h 作息分布" width="100%" /><br />
+      <sub><b>AI 人物侧写工作台</b> · <code>[E#]</code> 零幻觉证据溯源、执行轨迹与 24h 作息热力</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/assets/sight-intel.png" alt="长期多目标情报库 Write-time Hybrid RAG" width="88%" /><br />
+      <sub><b>长期多目标情报库（Write-time Hybrid RAG）</b> · FTS5 + <code>sqlite-vec</code> 混合检索、双时态演进与跨目标四维自动撞库</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
