@@ -25,6 +25,7 @@ from app.agent.graph_explorer import (
 from app.agent.llm_config import PROVIDER_GEMINI, load_effective_config
 from app.agent.multimodal import analyze_images, analyze_video, compare_videos_content
 from app.agent.state import next_evidence_id, wrap_untrusted_data
+from app.agent.tracing import trace_tool_call
 from app.credentials import CredentialManager, _PLATFORM_NAMES
 from app.data.store import DataStore
 from app.platforms import get_adapter, list_platforms
@@ -2297,6 +2298,21 @@ def build_tool_schemas(store: DataStore) -> list:
     ]
 
 
+def _describe_tool_trace_output(
+    result: tuple[str, dict[str, dict[str, Any]], list[dict[str, Any]], ToolExecResult],
+) -> dict[str, Any]:
+    text, ev_map, gaps, exec_res = result
+    return {
+        "ok": bool(exec_res.ok),
+        "summary": exec_res.summary_text,
+        "evidence_ids": list(ev_map.keys()),
+        "gaps_count": len(gaps),
+        "error_kind": exec_res.error_kind or "",
+        "error": exec_res.error or "",
+        "output_preview": text[:1500],
+    }
+
+
 def dispatch_tool_call(
     tool_name: str,
     tool_args: dict[str, Any],
@@ -2309,9 +2325,43 @@ def dispatch_tool_call(
 ) -> tuple[str, dict[str, dict[str, Any]], list[dict[str, Any]], ToolExecResult]:
     """
     执行单次工具调用，自动分配新证据编号 [E#]，并将返回文本用 <untrusted_user_data> 隔离。
+    开启 LangSmith 追踪时，会自动嵌套为独立 `run_type="tool"` 子 Span。
     返回: (tool_message_text, new_evidence_map, new_gaps, exec_result)
     """
     args = tool_args if isinstance(tool_args, dict) else {}
+    trace_meta: dict[str, Any] = {}
+    if args.get("platform"):
+        trace_meta["platform"] = str(args["platform"])
+    if args.get("uid"):
+        trace_meta["uid"] = str(args["uid"])
+
+    return trace_tool_call(
+        tool_name,
+        args,
+        lambda: _dispatch_tool_call_impl(
+            tool_name,
+            args,
+            store,
+            existing_evidence,
+            media_catalog=media_catalog,
+            confirmed_accounts=confirmed_accounts,
+            social_workspace=social_workspace,
+        ),
+        metadata=trace_meta,
+        describe_output=_describe_tool_trace_output,
+    )
+
+
+def _dispatch_tool_call_impl(
+    tool_name: str,
+    args: dict[str, Any],
+    store: DataStore,
+    existing_evidence: dict[str, dict[str, Any]],
+    *,
+    media_catalog: Optional[dict[str, Any]] = None,
+    confirmed_accounts: Optional[dict[str, str]] = None,
+    social_workspace: Optional[dict[str, Any]] = None,
+) -> tuple[str, dict[str, dict[str, Any]], list[dict[str, Any]], ToolExecResult]:
     try:
         if tool_name == "list_platform_status":
             res = exec_list_platform_status()

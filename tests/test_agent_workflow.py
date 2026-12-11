@@ -33,8 +33,17 @@ from app.agent.llm_config import (
     test_llm_connection,
 )
 from app.agent.runner import AgentRunManager
+from app.agent.tracing import clear_langsmith_env_cache
 from app.data.store import DataStore
 from app.platforms.base import ContentItem, EventItem, PlatformProfile
+
+_LANGSMITH_DISABLED_ENV = {
+    "LANGSMITH_TRACING": "false",
+    "LANGSMITH_TRACING_V2": "false",
+    "LANGCHAIN_TRACING": "false",
+    "LANGCHAIN_TRACING_V2": "false",
+    "SIGHT_DISABLE_DOTENV": "1",
+}
 
 
 class _ScriptedFakeLLM:
@@ -330,6 +339,11 @@ class LangGraphWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
+        self.trace_patch = patch.dict(os.environ, _LANGSMITH_DISABLED_ENV, clear=False)
+        self.trace_patch.start()
+        self.addCleanup(self.trace_patch.stop)
+        clear_langsmith_env_cache()
+        self.addCleanup(clear_langsmith_env_cache)
         self.store = DataStore(db_path=Path(self.tmpdir.name) / "sight.db")
         self.ckpt_path = Path(self.tmpdir.name) / "checkpoints.db"
 
@@ -665,11 +679,18 @@ class AgentRestRoutesTests(unittest.TestCase):
         self.addCleanup(self.tmpdir.cleanup)
         self.env_patch = patch.dict(
             os.environ,
-            {"SIGHT_DATA_DIR": self.tmpdir.name, "SIGHT_LLM_API_KEY": "", "OPENAI_API_KEY": ""},
+            {
+                "SIGHT_DATA_DIR": self.tmpdir.name,
+                "SIGHT_LLM_API_KEY": "",
+                "OPENAI_API_KEY": "",
+                **_LANGSMITH_DISABLED_ENV,
+            },
             clear=False,
         )
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
+        clear_langsmith_env_cache()
+        self.addCleanup(clear_langsmith_env_cache)
 
         self.store = DataStore(db_path=Path(self.tmpdir.name) / "sight.db")
         self.runner = AgentRunManager(
@@ -800,11 +821,14 @@ class MultimodalPipelineTests(unittest.TestCase):
                 "OPENAI_API_KEY": "",
                 "GEMINI_API_KEY": "",
                 "GOOGLE_API_KEY": "",
+                **_LANGSMITH_DISABLED_ENV,
             },
             clear=False,
         )
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
+        clear_langsmith_env_cache()
+        self.addCleanup(clear_langsmith_env_cache)
         self.store = DataStore(db_path=Path(self.tmpdir.name) / "sight.db")
 
     def test_platform_adapters_extract_images_and_video_streams(self):
@@ -1296,6 +1320,234 @@ class MultimodalPipelineTests(unittest.TestCase):
         self.assertTrue(res_cmp.ok)
         self.assertEqual(len(res_cmp.data["compared_videos"]), 2)
         self.assertIn("极简桌搭", res_cmp.data["analysis"])
+
+
+class _RecordingLangSmithClient:
+    """无外网依赖的内存版 LangSmith Client 桩对象，用于验证 Span 树、元数据与脱敏输出。"""
+
+    otel_exporter = None
+    _hide_inputs = False
+    _hide_outputs = False
+    _hide_metadata = False
+    _otel_enabled = False
+    _tracing_sampling_rate = None
+
+    def __init__(self):
+        self.created: list[dict] = []
+        self.updated: list[dict] = []
+
+    def create_run(self, **kwargs):
+        self.created.append(dict(kwargs))
+
+    def update_run(self, run_id, **kwargs):
+        self.updated.append({"id": run_id, **kwargs})
+
+
+class LangSmithTracingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.env_patch = patch.dict(
+            os.environ,
+            {
+                "SIGHT_DATA_DIR": self.tmpdir.name,
+                "SIGHT_DISABLE_DOTENV": "",
+                "SIGHT_ENV_FILE": "",
+                "LANGSMITH_TRACING": "",
+                "LANGSMITH_TRACING_V2": "",
+                "LANGSMITH_API_KEY": "",
+                "LANGSMITH_PROJECT": "",
+                "LANGSMITH_ENDPOINT": "",
+                "LANGCHAIN_TRACING": "",
+                "LANGCHAIN_TRACING_V2": "",
+                "LANGCHAIN_API_KEY": "",
+                "LANGCHAIN_PROJECT": "",
+                "LANGCHAIN_ENDPOINT": "",
+            },
+            clear=False,
+        )
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+        clear_langsmith_env_cache()
+        self.addCleanup(clear_langsmith_env_cache)
+        self.store = DataStore(db_path=Path(self.tmpdir.name) / "sight.db")
+
+    def test_load_runtime_env_normalizes_langsmith_flags_and_preserves_existing_env(self):
+        from app.agent.tracing import get_tracing_status, is_tracing_active
+        from app.paths import load_runtime_env
+
+        # 触发一次缓存写入，验证 load_runtime_env 会主动刷新 lru_cache
+        self.assertFalse(is_tracing_active())
+
+        env_file = Path(self.tmpdir.name) / ".env"
+        env_file.write_text(
+            "LANGSMITH_TRACING=True\n"
+            "LANGSMITH_ENDPOINT=https://api.smith.langchain.com\n"
+            "LANGSMITH_API_KEY=lsv2_pt_unit_test_secret\n"
+            "SIGHT_PORT=6002\n",
+            encoding="utf-8",
+        )
+        # 进程已有非空环境变量优先于 .env（包含显式关闭 LANGSMITH_TRACING=false 的场景）
+        with patch.dict(os.environ, {"SIGHT_PORT": "7777"}, clear=False):
+            loaded = load_runtime_env(dotenv_path=env_file)
+            self.assertEqual(loaded, env_file.resolve())
+            self.assertEqual(os.environ["SIGHT_PORT"], "7777")
+            self.assertEqual(os.environ["LANGSMITH_TRACING"], "true")
+            self.assertEqual(os.environ["LANGSMITH_PROJECT"], "sight")
+
+            status = get_tracing_status()
+            self.assertTrue(status["enabled"])
+            self.assertTrue(status["has_api_key"])
+            self.assertEqual(status["project"], "sight")
+            self.assertEqual(status["endpoint"], "https://api.smith.langchain.com")
+            self.assertTrue(is_tracing_active())
+
+        with patch.dict(os.environ, {"LANGSMITH_TRACING": "false"}, clear=False):
+            load_runtime_env(dotenv_path=env_file)
+            self.assertEqual(os.environ["LANGSMITH_TRACING"], "false")
+            self.assertFalse(is_tracing_active())
+
+    def test_build_graph_run_config_populates_run_name_tags_and_thread_metadata(self):
+        from app.agent.tracing import build_graph_run_config
+
+        cfg_profile = build_graph_run_config(
+            "sess_abc",
+            kind="profile",
+            action="run",
+            title="Alice 人物侧写",
+            target_query="Alice",
+            platforms=["github", "bilibili"],
+            graph_id=12,
+            provider="gemini",
+            model="gemini-2.5-flash",
+        )
+        self.assertEqual(cfg_profile["configurable"], {"thread_id": "sess_abc"})
+        self.assertEqual(cfg_profile["run_name"], "sight.profile")
+        self.assertIn("sight", cfg_profile["tags"])
+        self.assertIn("provider:gemini", cfg_profile["tags"])
+        self.assertEqual(cfg_profile["metadata"]["thread_id"], "sess_abc")
+        self.assertEqual(cfg_profile["metadata"]["platforms"], ["bilibili", "github"])
+        self.assertEqual(cfg_profile["metadata"]["graph_id"], 12)
+
+        cfg_resume = build_graph_run_config("sess_abc", kind="profile", action="resume")
+        self.assertEqual(cfg_resume["run_name"], "sight.profile.resume")
+
+        cfg_cont = build_graph_run_config("sess_abc", kind="profile", action="continue")
+        self.assertEqual(cfg_cont["run_name"], "sight.profile.continue")
+
+        cfg_follow = build_graph_run_config("sess_abc", kind="followup", action="followup")
+        self.assertEqual(cfg_follow["run_name"], "sight.followup")
+
+    def test_dispatch_tool_call_creates_nested_tool_span_under_langgraph_node(self):
+        from typing import TypedDict
+        from langgraph.graph import END, START, StateGraph
+        from langsmith import tracing_context
+        from app.agent.tools import dispatch_tool_call
+
+        fake_client = _RecordingLangSmithClient()
+
+        class _TinyState(TypedDict):
+            ok: bool
+
+        def _tool_node(state: _TinyState):
+            _text, _ev, _gaps, res = dispatch_tool_call(
+                "search_local_archive",
+                {"query": "sight_trace_probe", "limit": 3},
+                self.store,
+                {},
+            )
+            return {"ok": res.ok}
+
+        builder = StateGraph(_TinyState)
+        builder.add_node("execute_tools", _tool_node)
+        builder.add_edge(START, "execute_tools")
+        builder.add_edge("execute_tools", END)
+        compiled = builder.compile()
+
+        with tracing_context(enabled=True, client=fake_client):
+            out = compiled.invoke({"ok": False}, config={"run_name": "sight.profile.test"})
+
+        self.assertTrue(out["ok"])
+        tool_runs = [r for r in fake_client.created if r.get("run_type") == "tool" and r.get("name") == "search_local_archive"]
+        self.assertEqual(len(tool_runs), 1)
+        tool_run = tool_runs[0]
+        self.assertIsNotNone(tool_run.get("parent_run_id"))
+
+        # 验证对应 update_run 记录了清洗后的结构化输出
+        tool_updates = [u for u in fake_client.updated if u.get("id") == tool_run.get("id")]
+        self.assertTrue(tool_updates)
+        outputs = tool_updates[-1].get("outputs") or {}
+        self.assertTrue(outputs.get("ok"))
+        self.assertIn("summary", outputs)
+
+    def test_gemini_multimodal_emits_llm_span_with_usage_and_no_raw_binary(self):
+        from types import SimpleNamespace
+        from langsmith import tracing_context
+        from app.agent.multimodal import analyze_images, analyze_video
+        from app.services.media_fetcher import CachedMedia
+
+        save_llm_config(
+            {
+                "provider": "gemini",
+                "api_key": "AIzaFakeKeyTraceTest",
+                "model": "gemini-2.5-flash",
+                "enable_multimodal": True,
+            }
+        )
+        img_path = Path(self.tmpdir.name) / "avatar.png"
+        img_bytes = b"\x89PNG\r\n\x1a\n" + b"RAW_SECRET_BINARY_BLOB" * 16
+        img_path.write_bytes(img_bytes)
+        cm_img = CachedMedia("aaaaaaaaaaaaaaaaaaaaaaaa", "https://ex/a.png", img_path, "image/png", len(img_bytes), "image", "github")
+
+        vid_path = Path(self.tmpdir.name) / "clip.mp4"
+        vid_bytes = b"\x00\x00\x00\x18ftypmp42" + b"RAW_VIDEO_BYTES" * 16
+        vid_path.write_bytes(vid_bytes)
+        cm_vid = CachedMedia("bbbbbbbbbbbbbbbbbbbbbbbb", "https://ex/v.mp4", vid_path, "video/mp4", len(vid_bytes), "video", "douyin")
+
+        fake_resp = SimpleNamespace(
+            text="清晰的二次元风格头像与桌面拍摄视频。",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=320,
+                candidates_token_count=64,
+                total_token_count=384,
+            ),
+        )
+        fake_gem = SimpleNamespace(
+            models=SimpleNamespace(generate_content=lambda model, contents, config=None: fake_resp),
+            files=SimpleNamespace(upload=None, get=None, delete=None),
+        )
+        fake_client = _RecordingLangSmithClient()
+
+        with patch("app.agent.multimodal.build_gemini_client", return_value=fake_gem), tracing_context(
+            enabled=True, client=fake_client
+        ):
+            img_res = analyze_images([("GitHub 头像", cm_img)], "分析头像风格")
+            vid_res = analyze_video(cm_vid, "分析视频内容", label="桌搭日常")
+
+        self.assertIn("二次元风格", img_res["analysis"])
+        self.assertIn("二次元风格", vid_res["analysis"])
+
+        llm_runs = [r for r in fake_client.created if r.get("run_type") == "llm"]
+        names = {r.get("name") for r in llm_runs}
+        self.assertIn("gemini.analyze_images", names)
+        self.assertIn("gemini.analyze_video", names)
+
+        for r in llm_runs:
+            meta = (r.get("extra") or {}).get("metadata") or {}
+            self.assertEqual(meta.get("ls_provider"), "google_genai")
+            self.assertEqual(meta.get("ls_model_name"), "gemini-2.5-flash")
+            inputs_str = str(r.get("inputs") or "")
+            self.assertNotIn("RAW_SECRET_BINARY_BLOB", inputs_str)
+            self.assertNotIn("RAW_VIDEO_BYTES", inputs_str)
+            self.assertIn("size_bytes", inputs_str)
+
+            updates = [u for u in fake_client.updated if u.get("id") == r.get("id")]
+            self.assertTrue(updates)
+            up_meta = (updates[-1].get("extra") or {}).get("metadata") or {}
+            self.assertEqual(
+                up_meta.get("usage_metadata"),
+                {"input_tokens": 320, "output_tokens": 64, "total_tokens": 384},
+            )
 
 
 if __name__ == "__main__":

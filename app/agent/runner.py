@@ -26,6 +26,7 @@ from app.agent.graph import compile_profile_graph
 from app.agent.graph_explorer import score_and_prune_candidates
 from app.agent.llm_config import DEFAULT_MAX_STEPS, format_llm_error, load_effective_config
 from app.agent.state import extract_text_content
+from app.agent.tracing import build_graph_run_config, flush_tracing
 from app.credentials import _PLATFORM_NAMES
 from app.data.store import DataStore
 from app.paths import get_runtime_dir
@@ -145,6 +146,7 @@ class AgentRunManager:
                     pass
                 self._ckpt_conn = None
                 self._checkpointer = None
+        flush_tracing()
 
     def _channel(self, session_id: str) -> _SessionChannel:
         with self._lock:
@@ -592,7 +594,45 @@ class AgentRunManager:
             llm_factory=self._llm_factory,
             cancel_check=ch.cancel_event.is_set,
         )
-        config = {"configurable": {"thread_id": session_id}}
+        existing_meta = self.store.get_agent_profile(session_id) or {}
+        if kind == "followup":
+            action = "followup"
+        elif graph_input is None:
+            action = "continue"
+        elif isinstance(graph_input, Command):
+            action = "resume"
+        else:
+            action = "run"
+
+        if self._llm_factory is not None:
+            trace_provider = "custom"
+            trace_model = "custom"
+        else:
+            eff_cfg = load_effective_config()
+            trace_provider = str(eff_cfg.get("provider") or "")
+            trace_model = str(eff_cfg.get("model") or "")
+
+        input_accounts = (
+            graph_input.get("confirmed_accounts")
+            if isinstance(graph_input, dict) and isinstance(graph_input.get("confirmed_accounts"), dict)
+            else None
+        )
+        platforms = list((input_accounts or existing_meta.get("uids") or {}).keys())
+        config = build_graph_run_config(
+            session_id,
+            kind=kind,
+            action=action,
+            title=str(existing_meta.get("title") or ""),
+            target_query=str(
+                (graph_input.get("target_query") if isinstance(graph_input, dict) else None)
+                or existing_meta.get("target_query")
+                or ""
+            ),
+            platforms=platforms,
+            graph_id=existing_meta.get("graph_id"),
+            provider=trace_provider,
+            model=trace_model,
+        )
 
         interrupted_payload: Optional[dict[str, Any]] = None
         report_stream_buf = ""

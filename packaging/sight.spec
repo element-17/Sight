@@ -33,6 +33,7 @@ for pkg_name in (
     "langgraph-checkpoint",
     "langgraph-checkpoint-sqlite",
     "langchain-core",
+    "langsmith",
     "langchain-openai",
     "langchain-anthropic",
     "anthropic",
@@ -73,6 +74,7 @@ hiddenimports = sorted(
         + collect_submodules("langgraph")
         + collect_submodules("langgraph.checkpoint.sqlite")
         + collect_submodules("langchain_core")
+        + collect_submodules("langsmith")
         + collect_submodules("langchain_openai")
         + collect_submodules("langchain_anthropic")
         + collect_submodules("anthropic")

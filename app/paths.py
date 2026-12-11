@@ -40,3 +40,56 @@ def get_runtime_dir() -> Path:
     if is_frozen():
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent
+
+
+def get_env_file_path(dotenv_path: Path | str | None = None) -> Path:
+    """解析运行期 `.env` 路径（优先级：显式参数 > `SIGHT_ENV_FILE` > `<runtime_dir>/.env`）。"""
+    if dotenv_path is not None:
+        return Path(dotenv_path).expanduser().resolve()
+    override = os.environ.get("SIGHT_ENV_FILE", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return get_runtime_dir() / ".env"
+
+
+def load_runtime_env(
+    dotenv_path: Path | str | None = None,
+    *,
+    override: bool = False,
+) -> Path | None:
+    """
+    自动加载运行目录的 `.env` 文件（默认不覆盖进程已有环境变量），
+    并刷新 LangSmith 环境变量缓存使其立即生效。
+    """
+    if dotenv_path is None and os.environ.get("SIGHT_DISABLE_DOTENV", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        return None
+
+    env_path = get_env_file_path(dotenv_path)
+    loaded: Path | None = None
+    if env_path.is_file():
+        try:
+            from dotenv import dotenv_values
+
+            values = dotenv_values(dotenv_path=env_path)
+            for key, value in values.items():
+                if not key or value is None:
+                    continue
+                if override or not (os.environ.get(key) or "").strip():
+                    os.environ[key] = value
+            loaded = env_path
+        except Exception:
+            pass
+
+    try:
+        from app.agent.tracing import normalize_tracing_env
+
+        normalize_tracing_env()
+    except Exception:
+        pass
+
+    return loaded

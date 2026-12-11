@@ -15,7 +15,13 @@ import shutil
 import threading
 import webbrowser
 
+from app.paths import get_runtime_dir, is_frozen, load_runtime_env
+
+# 启动最早阶段加载项目/运行目录 `.env`（进程已有环境变量优先），确保 SIGHT_* 与 LANGSMITH_* 在配置初始化前生效
+load_runtime_env()
+
 from app import create_app
+from app.agent.tracing import get_tracing_status
 from app.config import (
     DEFAULT_PLATFORM,
     DEFAULT_TARGET_UID,
@@ -24,7 +30,6 @@ from app.config import (
     FLASK_PORT,
 )
 from app.credentials import CredentialManager
-from app.paths import get_runtime_dir, is_frozen
 from app.platforms import get_adapter
 from app.version import get_version
 
@@ -108,6 +113,12 @@ def _startup_check(host: str, port: int):
 
     if is_frozen():
         print(f"  ✓ 数据目录: {get_runtime_dir()}")
+
+    ls_status = get_tracing_status()
+    if ls_status["enabled"]:
+        print(f"  ✓ LangSmith 追踪: 已启用 (项目: {ls_status['project']}, 端点: {ls_status['endpoint']})")
+    elif ls_status["flag_enabled"] and not ls_status["has_api_key"]:
+        print("  ⚠ LangSmith 追踪: 已开启但未检测到 LANGSMITH_API_KEY（请在 .env 中配置）")
 
     display_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     print(f"  ✓ 面板地址: http://{display_host}:{port}")

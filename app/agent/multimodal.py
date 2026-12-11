@@ -27,6 +27,7 @@ from app.agent.llm_config import (
     load_effective_config,
 )
 from app.agent.state import extract_text_content
+from app.agent.tracing import trace_gemini_multimodal
 from app.services.media_fetcher import CachedMedia
 
 INLINE_VIDEO_MAX_BYTES = 12 * 1024 * 1024  # <= 12 MB 直接内联 bytes，> 12 MB 走 Files API
@@ -68,6 +69,17 @@ def _file_state_name(file_obj: Any) -> str:
     return str(name or state or "").upper()
 
 
+def _describe_media_for_trace(label: str, media: CachedMedia) -> dict[str, Any]:
+    """只记录媒体元数据（不含二进制流），供 LangSmith 多模态 Span 使用。"""
+    return {
+        "label": label,
+        "platform": media.platform,
+        "kind": media.kind,
+        "mime_type": media.mime_type,
+        "size_bytes": media.size_bytes,
+    }
+
+
 def analyze_images(
     media_items: list[tuple[str, CachedMedia]],
     prompt: str,
@@ -101,14 +113,25 @@ def analyze_images(
             contents.append(f"\n[图片 {idx}] {label} ({media.platform or 'unknown'}, {media.mime_type})")
             contents.append(types.Part.from_bytes(data=media.read_bytes(), mime_type=media.mime_type))
 
-        resp = client.models.generate_content(
+        def _call_gemini_images() -> tuple[str, Any]:
+            resp = client.models.generate_content(
+                model=cfg["model"],
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    temperature=min(float(cfg["temperature"]), 0.3),
+                ),
+            )
+            return _extract_genai_text(resp), resp
+
+        analysis = trace_gemini_multimodal(
+            "gemini.analyze_images",
             model=cfg["model"],
-            contents=contents,
-            config=types.GenerateContentConfig(
-                temperature=min(float(cfg["temperature"]), 0.3),
-            ),
+            prompt=full_prompt,
+            media_summary=[_describe_media_for_trace(lbl, m) for lbl, m in media_items],
+            fn=_call_gemini_images,
+            metadata={"task": "analyze_images"},
+            extra_tags=["vision"],
         )
-        analysis = _extract_genai_text(resp)
         return {
             "analysis": analysis or "（模型未返回视觉分析文本）",
             "provider": PROVIDER_GEMINI,
@@ -211,15 +234,30 @@ def analyze_video(
         temperature=min(float(cfg["temperature"]), 0.3),
     )
 
+    media_meta = [_describe_media_for_trace(label or video.media_id, video)]
+
     if video.size_bytes <= INLINE_VIDEO_MAX_BYTES:
         part = types.Part.from_bytes(data=video.read_bytes(), mime_type=video.mime_type)
-        resp = client.models.generate_content(
+
+        def _call_inline_video() -> tuple[str, Any]:
+            resp = client.models.generate_content(
+                model=cfg["model"],
+                contents=[part, task_prompt],
+                config=gen_config,
+            )
+            return _extract_genai_text(resp), resp
+
+        analysis = trace_gemini_multimodal(
+            "gemini.analyze_video",
             model=cfg["model"],
-            contents=[part, task_prompt],
-            config=gen_config,
+            prompt=task_prompt,
+            media_summary=media_meta,
+            fn=_call_inline_video,
+            metadata={"task": "analyze_video", "upload_mode": "inline"},
+            extra_tags=["video"],
         )
         return {
-            "analysis": _extract_genai_text(resp) or "（模型未返回视频分析文本）",
+            "analysis": analysis or "（模型未返回视频分析文本）",
             "provider": PROVIDER_GEMINI,
             "model": cfg["model"],
             "mode": "inline",
@@ -246,13 +284,25 @@ def analyze_video(
             time.sleep(1.5)
             current = client.files.get(name=uploaded_name)
 
-        resp = client.models.generate_content(
+        def _call_files_video() -> tuple[str, Any]:
+            resp = client.models.generate_content(
+                model=cfg["model"],
+                contents=[current, task_prompt],
+                config=gen_config,
+            )
+            return _extract_genai_text(resp), resp
+
+        analysis = trace_gemini_multimodal(
+            "gemini.analyze_video",
             model=cfg["model"],
-            contents=[current, task_prompt],
-            config=gen_config,
+            prompt=task_prompt,
+            media_summary=media_meta,
+            fn=_call_files_video,
+            metadata={"task": "analyze_video", "upload_mode": "files_api"},
+            extra_tags=["video"],
         )
         return {
-            "analysis": _extract_genai_text(resp) or "（模型未返回视频分析文本）",
+            "analysis": analysis or "（模型未返回视频分析文本）",
             "provider": PROVIDER_GEMINI,
             "model": cfg["model"],
             "mode": "files_api",
@@ -328,15 +378,27 @@ def compare_videos_content(
                     current = client.files.get(name=uname)
                 contents.append(current)
 
-        resp = client.models.generate_content(
+        def _call_compare_videos() -> tuple[str, Any]:
+            resp = client.models.generate_content(
+                model=cfg["model"],
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    temperature=min(float(cfg["temperature"]), 0.3),
+                ),
+            )
+            return _extract_genai_text(resp), resp
+
+        analysis = trace_gemini_multimodal(
+            "gemini.compare_videos",
             model=cfg["model"],
-            contents=contents,
-            config=types.GenerateContentConfig(
-                temperature=min(float(cfg["temperature"]), 0.3),
-            ),
+            prompt=task_prompt,
+            media_summary=[_describe_media_for_trace(lbl, vid) for lbl, vid in videos[:3]],
+            fn=_call_compare_videos,
+            metadata={"task": "compare_videos", "video_count": len(videos[:3])},
+            extra_tags=["video"],
         )
         return {
-            "analysis": _extract_genai_text(resp) or "（模型未返回多视频对比文本）",
+            "analysis": analysis or "（模型未返回多视频对比文本）",
             "provider": PROVIDER_GEMINI,
             "model": cfg["model"],
             "video_count": len(videos[:3]),

@@ -15,11 +15,13 @@ if sys.platform == "win32":
 
 from flask import Flask
 
-from app.paths import get_bundle_dir
+from app.paths import get_bundle_dir, load_runtime_env
 
 
 def create_app() -> Flask:
     """创建并配置 Flask 应用"""
+    # 支持通过 WSGI / `flask run` / `create_app()` 启动时自动加载 `.env`
+    load_runtime_env()
     web_dir = get_bundle_dir() / "app" / "web"
     app = Flask(
         __name__,
