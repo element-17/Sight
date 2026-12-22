@@ -20,6 +20,7 @@ from app.paths import get_runtime_dir, is_frozen, load_runtime_env
 # 启动最早阶段加载项目/运行目录 `.env`（进程已有环境变量优先），确保 SIGHT_* 与 LANGSMITH_* 在配置初始化前生效
 load_runtime_env()
 
+from app.logging_config import get_logger, get_logging_status, setup_logging
 from app import create_app
 from app.agent.tracing import get_tracing_status
 from app.config import (
@@ -70,10 +71,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def _startup_check(host: str, port: int):
     """启动前检查各平台连接与运行环境"""
+    log = get_logger("startup")
     version = get_version()
-    print("=" * 58)
-    print(f"  📊  Sight ({version}) · 多源实体画像与关系图谱平台")
-    print("=" * 58)
+    log.info(f"Sight ({version}) · 多源实体画像与关系图谱平台启动检查")
 
     # ---- 检查各平台连接 ----
     platforms = CredentialManager.get_available_platforms()
@@ -85,17 +85,20 @@ def _startup_check(host: str, port: int):
                 if adapter and adapter.check_alive():
                     login = adapter.get_login_user()
                     if login:
-                        print(f"  ✓ {p['name']}: {login.get('nickname', login.get('uid', '?'))} (UID: {login.get('uid', '?')})")
+                        log.success(
+                            f"✓ {p['name']}: {login.get('nickname', login.get('uid', '?'))} "
+                            f"(UID: {login.get('uid', '?')})"
+                        )
                     else:
-                        print(f"  ✓ {p['name']}: 已连接")
+                        log.success(f"✓ {p['name']}: 已连接")
                 else:
                     reason = getattr(adapter, "_init_error", "") if adapter else ""
                     suffix = f"（{reason}）" if reason else ""
-                    print(f"  ⚠ {p['name']}: 凭证已配置但未通过验证{suffix}")
+                    log.warning(f"⚠ {p['name']}: 凭证已配置但未通过验证{suffix}")
             except Exception as e:
-                print(f"  ⚠ {p['name']}: {e}")
+                log.warning(f"⚠ {p['name']}: {e}")
         else:
-            print(f"  ○ {p['name']}: 未配置凭证（在面板中配置 Cookie 即可启用）")
+            log.debug(f"○ {p['name']}: 未配置凭证（在面板中配置 Cookie 即可启用）")
 
     # 默认监控用户
     if DEFAULT_TARGET_UID:
@@ -104,25 +107,31 @@ def _startup_check(host: str, port: int):
             if adapter:
                 profile = adapter.get_profile(DEFAULT_TARGET_UID)
                 if profile:
-                    print(f"  ✓ 默认监控: {profile.nickname} ({DEFAULT_PLATFORM}, UID: {DEFAULT_TARGET_UID})")
+                    log.info(f"✓ 默认监控: {profile.nickname} ({DEFAULT_PLATFORM}, UID: {DEFAULT_TARGET_UID})")
         except Exception:
             pass
 
     if not shutil.which("node"):
-        print("  ℹ 未检测到 Node.js：小红书/抖音部分 JS 签名接口需本机安装 Node.js 22+，其余平台不受影响")
+        log.info("未检测到 Node.js：小红书/抖音部分 JS 签名接口需本机安装 Node.js 22+，其余平台不受影响")
 
     if is_frozen():
-        print(f"  ✓ 数据目录: {get_runtime_dir()}")
+        log.info(f"数据目录: {get_runtime_dir()}")
 
     ls_status = get_tracing_status()
     if ls_status["enabled"]:
-        print(f"  ✓ LangSmith 追踪: 已启用 (项目: {ls_status['project']}, 端点: {ls_status['endpoint']})")
+        log.info(f"LangSmith 追踪: 已启用 (项目: {ls_status['project']}, 端点: {ls_status['endpoint']})")
     elif ls_status["flag_enabled"] and not ls_status["has_api_key"]:
-        print("  ⚠ LangSmith 追踪: 已开启但未检测到 LANGSMITH_API_KEY（请在 .env 中配置）")
+        log.warning("LangSmith 追踪: 已开启但未检测到 LANGSMITH_API_KEY（请在 .env 中配置）")
+
+    log_status = get_logging_status()
+    log.info(
+        f"日志系统就绪: console={log_status['console_level']}, "
+        f"file={log_status['file_level'] if log_status['enable_file'] else 'OFF'}, "
+        f"dir={log_status['log_dir']}"
+    )
 
     display_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
-    print(f"  ✓ 面板地址: http://{display_host}:{port}")
-    print("=" * 58)
+    log.success(f"面板地址: http://{display_host}:{port}")
 
 
 def _schedule_open_browser(host: str, port: int):
@@ -145,6 +154,8 @@ def main(argv: list[str] | None = None):
     """启动前检查 + 启动服务器"""
     args = _parse_args(argv)
     debug = bool(args.debug) and not is_frozen()
+
+    setup_logging()
 
     # Flask debug 模式下 reloader 会启动父子两个进程，仅在实际服务进程执行一次启动探测
     if not debug or os.environ.get("WERKZEUG_RUN_MAIN") == "true":

@@ -28,6 +28,9 @@ from app.platforms.base import (
     EventItem,
 )
 from app.config import REQUEST_TIMEOUT, MAX_RETRIES
+from app.logging_config import get_logger
+
+logger = get_logger("platform.weibo")
 
 
 class WeiboAdapter(BasePlatformAdapter):
@@ -125,7 +128,7 @@ class WeiboAdapter(BasePlatformAdapter):
                     if any(h in loc for h in self._AUTH_REDIRECT_HINTS) or not loc:
                         raise RuntimeError("[微博] 登录态已失效，请更新 Cookie")
                     last_error = f"HTTP {resp.status_code} ({loc})"
-                    print(f"[微博] 非预期重定向 HTTP {resp.status_code} -> {loc}, path={path}")
+                    logger.warning(f"非预期重定向 HTTP {resp.status_code} -> {loc}, path={path}")
                 elif resp.status_code == 200:
                     try:
                         data = resp.json()
@@ -142,7 +145,7 @@ class WeiboAdapter(BasePlatformAdapter):
                         msg = str(data.get("message") or data.get("msg") or "")
                     ok_val = data.get("ok") if isinstance(data, dict) else None
                     self.last_api_error = msg or f"接口返回异常 (ok={ok_val})"
-                    print(f"[微博] PC 接口返回异常: {self.last_api_error}, path={path}")
+                    logger.warning(f"PC 接口返回异常: {self.last_api_error}, path={path}")
                     raise RuntimeError(f"[微博] {self.last_api_error}")
                 elif resp.status_code in (401, 403, 418, 432):
                     raise RuntimeError(
@@ -150,7 +153,7 @@ class WeiboAdapter(BasePlatformAdapter):
                     )
                 else:
                     last_error = f"HTTP {resp.status_code}"
-                    print(f"[微博] HTTP {resp.status_code} (attempt {attempt+1}), path={path}")
+                    logger.warning(f"HTTP {resp.status_code} (attempt {attempt+1}), path={path}")
 
                 if attempt < max_attempts - 1:
                     time.sleep(1.5 + attempt * 0.5)
@@ -159,7 +162,7 @@ class WeiboAdapter(BasePlatformAdapter):
                 raise
             except (requests.RequestException, ValueError) as e:
                 last_error = str(e)
-                print(f"[微博] 请求失败 (attempt {attempt+1}): {e}")
+                logger.warning(f"请求失败 (attempt {attempt+1}): {e}")
                 if attempt < max_attempts - 1:
                     time.sleep(1.5 + attempt)
                     self._last_request_at = time.time()
@@ -182,14 +185,14 @@ class WeiboAdapter(BasePlatformAdapter):
                     return resp.text
                 if resp.status_code in (401, 403, 418, 432):
                     raise RuntimeError(f"[微博] 网页访问受限或登录态已失效 (HTTP {resp.status_code})，请更新 Cookie")
-                print(f"[微博] 网页 HTTP {resp.status_code} (attempt {attempt+1}), url={url}")
+                logger.warning(f"网页 HTTP {resp.status_code} (attempt {attempt+1}), url={url}")
                 if attempt < max_attempts - 1:
                     time.sleep(1.5 + attempt * 0.5)
                     self._last_request_at = time.time()
             except RuntimeError:
                 raise
             except requests.RequestException as e:
-                print(f"[微博] 网页请求失败 (attempt {attempt+1}): {e}")
+                logger.warning(f"网页请求失败 (attempt {attempt+1}): {e}")
                 if attempt < max_attempts - 1:
                     time.sleep(1.5 + attempt)
                     self._last_request_at = time.time()

@@ -34,6 +34,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from app.logging_config import get_logger
+
+logger = get_logger("service.web_login")
+
 from app.credentials import CredentialManager, PRIMARY_ACCOUNT_ID
 from app.paths import get_runtime_dir
 from app.platforms import create_adapter, reset_adapter, reset_pool
@@ -829,7 +833,7 @@ class WebLoginManager:
         with self._lock:
             self._session = sess
 
-        print(f"[web-login] 已拉起 {browser_name} 登录 {sess.platform_name}（target={target}, session={session_id}）")
+        logger.info(f"已拉起 {browser_name} 登录 {sess.platform_name}（target={target}, session={session_id}）")
 
         worker = threading.Thread(
             target=self._monitor_session,
@@ -1103,8 +1107,8 @@ class WebLoginManager:
             )
             sess.finished_at = time.time()
 
-        print(
-            f"[web-login] {sess.platform_name} 登录成功并保存"
+        logger.success(
+            f"{sess.platform_name} 登录成功并保存"
             f"（target={sess.target}, account={saved_name}, cookies={len(cookies)}"
             + (f", user={who}" if who else "")
             + "）"

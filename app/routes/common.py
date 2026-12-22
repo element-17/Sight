@@ -6,16 +6,16 @@ REST API 路由公共基础设施
 """
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 
 from flask import Blueprint, jsonify, request
 
 from app.config import DEFAULT_PLATFORM, DEFAULT_TARGET_UID
 from app.data.store import DataStore
+from app.logging_config import CST, get_logger, redact_sensitive
 from app.paths import get_runtime_dir
 from app.platforms import get_adapter
-from app.services.log_hub import get_log_hub
 from app.services.platform_fetcher import (
     AUTH_EXPIRED_KEYWORDS as _AUTH_EXPIRED_KEYWORDS,
     SNAPSHOT_TTL,
@@ -33,8 +33,6 @@ from app.services.search_service import (
 bp = Blueprint("api", __name__, url_prefix="/api")
 
 LOG_DIR = get_runtime_dir() / "logs"
-LOG_DIR.mkdir(parents=True, exist_ok=True)
-CST = timezone(timedelta(hours=8))
 
 
 def get_store() -> DataStore:
@@ -64,25 +62,30 @@ def _log_fetch(
     elapsed_ms: float,
     detail: str = "",
 ):
-    """记录每次数据拉取请求到日志文件并同步推送到前端终端 SSE"""
+    """记录每次数据拉取请求到统一日志系统（同步写入控制台、前端 SSE 与按天抓取审计日志）"""
     try:
         now = datetime.now(CST)
-        log_file = LOG_DIR / f"fetch_{now.strftime('%Y%m%d')}.log"
         status = "OK" if success else "FAIL"
-        line = (
+        safe_detail = redact_sensitive(str(detail or ""))
+        fetch_line = (
             f"{now.strftime('%Y-%m-%d %H:%M:%S')} | {method:6s} | {platform:8s} | "
             f"uid={uid:15s} | {status:4s} | {elapsed_ms:7.1f}ms"
         )
-        if detail:
-            line += f" | {detail}"
+        if safe_detail:
+            fetch_line += f" | {safe_detail}"
 
-        with open(log_file, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-        get_log_hub().publish(
-            line,
-            level="success" if success else "error",
-            source=f"fetch:{platform}",
+        msg = f"{method} uid={uid} {status} ({elapsed_ms:.1f}ms)"
+        if safe_detail:
+            msg += f" | {safe_detail}"
+
+        fetch_logger = get_logger(f"fetch:{platform}").bind(
+            audit="fetch",
+            fetch_line=fetch_line,
         )
+        if success:
+            fetch_logger.success(msg)
+        else:
+            fetch_logger.error(msg)
     except Exception:
         pass  # 日志写入失败不影响主流程
 

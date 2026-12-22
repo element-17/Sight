@@ -501,17 +501,37 @@ export interface QueueResults {
   pending: number;
   paused: PausedQueue[];
 }
+export type LogLevel = "debug" | "info" | "success" | "warn" | "error";
 export interface LogEntry {
   seq: number;
   boot: string;
   ts: string;
   text: string;
   source?: string;
-  level?: string;
+  level?: LogLevel | string;
 }
 export interface LogResponse {
   entries: LogEntry[];
   last_seq?: number;
+}
+export interface LogFileMeta {
+  name: string;
+  size: number;
+  updated_at: string;
+}
+export interface LogMetaResponse {
+  configured: boolean;
+  console_level: string;
+  file_level: string;
+  hub_level: string;
+  enable_file: boolean;
+  access_log: boolean;
+  rotation: string;
+  retention: string;
+  log_dir: string;
+  buffer_size: number;
+  buffer_capacity: number;
+  files: LogFileMeta[];
 }
 export type LlmProvider = "openai_compatible" | "gemini" | "anthropic";
 export interface LlmModelOption {

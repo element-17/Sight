@@ -78,10 +78,13 @@ REST 层是唯一把异常转 JSON 的边界，失败返回 `{"code": -1, "messa
 
 ## 日志
 
+统一日志架构、级别规范与环境变量详见[日志模块规范](LOGGING.md)。
+
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/logs/recent?after=seq` | 内存日志缓冲尾部，`after` 增量拉取（SSE 的降级轮询） |
-| GET | `/logs/stream?after=seq` | SSE 实时日志流 |
+| GET | `/logs/meta` | 返回当前日志配置（控制台/文件/前端级别、轮转与保留策略、内存缓冲统计及最近日志文件清单） |
+| GET | `/logs/recent?after=seq&limit=200&level=&source=` | 内存日志缓冲尾部，`after` 增量拉取；可选 `level`（逗号分隔 `debug/info/success/warn/error`）与 `source` 过滤 |
+| GET | `/logs/stream?after=seq&level=&source=` | SSE 实时日志流，支持与 `/logs/recent` 相同的可选过滤参数，15s 无新日志发 keepalive |
 
 ## AI 人物侧写（LangGraph Agent · 原生多模态）
 

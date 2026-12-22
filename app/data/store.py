@@ -35,8 +35,10 @@ from app.data.graph_store import GRAPH_FACE_TABLE_DDLS, GraphFaceStoreMixin
 from app.data.intel_schema import INTEL_TABLE_DDLS
 from app.data.intel_store import IntelStoreMixin
 from app.data.schema_comments import DDLSpec, format_ddl, sync_sqlite_ddl_comments
+from app.logging_config import get_logger
 from app.paths import get_runtime_dir
 
+logger = get_logger("data.store")
 
 # 数据库路径（源码运行在项目根目录；打包运行在可执行文件同级目录）
 DB_DIR = get_runtime_dir() / "data"
@@ -344,7 +346,7 @@ class DataStore(GraphFaceStoreMixin, IntelStoreMixin):
                 )
                 inserted += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
             conn.commit()
-        print(f"[DataStore] 时间线持久化: 收到 {len(entries)} 条，新增 {inserted} 条")
+        logger.debug(f"时间线持久化: 收到 {len(entries)} 条，新增 {inserted} 条")
         return inserted
 
     def get_timeline_entries(

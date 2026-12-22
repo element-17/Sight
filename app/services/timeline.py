@@ -12,9 +12,12 @@ from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass, field
 
 from app.credentials import CredentialManager, _PLATFORM_NAMES
+from app.logging_config import get_logger
 from app.platforms import get_adapter
 from app.data.store import DataStore
 from app.platforms.base import dataclass_to_dict
+
+logger = get_logger("service.timeline")
 
 CST = timezone(timedelta(hours=8))
 
@@ -258,7 +261,7 @@ class TimelineBuilder:
 
             # 若该平台已配置 Cookie 但当前登录态已失效，跳过旧快照与变化推断，防止展示过期缓存
             if CredentialManager.load_cookies(platform_id) and not adapter.check_alive():
-                print(f"[Timeline] {platform_id}:{uid} 凭证已失效，跳过该平台时间线构建")
+                logger.warning(f"{platform_id}:{uid} 凭证已失效，跳过该平台时间线构建")
                 continue
 
             pname = cls.PLATFORM_NAME_MAP.get(platform_id, platform_id)
@@ -267,7 +270,7 @@ class TimelineBuilder:
 
             # ---- 动态事件（非抖音：抖音作品由内容列表处理，避免重复）----
             if platform_id == "douyin":
-                print("[Timeline] douyin: 跳过动态（由内容列表代替）")
+                logger.debug("douyin: 跳过动态（由内容列表代替）")
             else:
                 try:
                     snap_items = cls._find_fresh_items_snapshot(store, platform_id, uid, "events")
@@ -281,9 +284,9 @@ class TimelineBuilder:
                         )
                         source_tag = "实时"
                     platform_count += added
-                    print(f"[Timeline] {platform_id}:{uid} 动态加入 {added} 条（{source_tag}）")
+                    logger.debug(f"{platform_id}:{uid} 动态加入 {added} 条（{source_tag}）")
                 except Exception as e:
-                    print(f"[Timeline] {platform_id} 动态获取失败: {e}")
+                    logger.warning(f"{platform_id} 动态获取失败: {e}")
 
             # ---- 内容发布（歌单/视频/作品/仓库）：优先 30 分钟内新鲜快照，否则实时拉取 ----
             try:
@@ -291,7 +294,7 @@ class TimelineBuilder:
                 if snap_items:
                     added = cls._append_content_dicts(entries, platform_id, uid, pname, content_label, snap_items)
                     platform_count += added
-                    print(f"[Timeline] {platform_id}:{uid} 内容加入 {added} 条（快照）")
+                    logger.debug(f"{platform_id}:{uid} 内容加入 {added} 条（快照）")
                 else:
                     live_items = adapter.get_content_lists(uid)
                     if live_items:
@@ -304,11 +307,11 @@ class TimelineBuilder:
                             [dataclass_to_dict(it) for it in live_items],
                         )
                         platform_count += added
-                        print(f"[Timeline] {platform_id}:{uid} 内容加入 {added} 条（实时）")
+                        logger.debug(f"{platform_id}:{uid} 内容加入 {added} 条（实时）")
                     else:
-                        print(f"[Timeline] {platform_id}:{uid} 内容实时拉取为空")
+                        logger.debug(f"{platform_id}:{uid} 内容实时拉取为空")
             except Exception as e:
-                print(f"[Timeline] {platform_id} 内容获取失败: {e}")
+                logger.warning(f"{platform_id} 内容获取失败: {e}")
 
             # ---- 听歌/观看记录（快照对比推断时间）----
             if platform_id == "netease":
@@ -325,9 +328,9 @@ class TimelineBuilder:
                         inferred.sort(key=lambda e: e.timestamp, reverse=True)
                         entries.extend(inferred)
                         platform_count += len(inferred)
-                        print(f"[Timeline] {platform_id}:{uid} 听歌记录加入 {len(inferred)} 条")
+                        logger.debug(f"{platform_id}:{uid} 听歌记录加入 {len(inferred)} 条")
                 except Exception as e:
-                    print(f"[Timeline] {platform_id} 记录对比失败: {e}")
+                    logger.warning(f"{platform_id} 记录对比失败: {e}")
 
             # ---- 关注变化（快照对比推断，所有平台通用）----
             try:
@@ -339,9 +342,9 @@ class TimelineBuilder:
                         entries.append(entry)
                         fc_added += 1
                     platform_count += fc_added
-                    print(f"[Timeline] {platform_id}:{uid} 关注变化加入 {fc_added} 条")
+                    logger.debug(f"{platform_id}:{uid} 关注变化加入 {fc_added} 条")
             except Exception as e:
-                print(f"[Timeline] {platform_id} 关注检测失败: {e}")
+                logger.warning(f"{platform_id} 关注检测失败: {e}")
 
             # ---- 粉丝变化（快照对比推断，所有平台通用）----
             try:
@@ -353,9 +356,9 @@ class TimelineBuilder:
                         entries.append(entry)
                         fcr_added += 1
                     platform_count += fcr_added
-                    print(f"[Timeline] {platform_id}:{uid} 粉丝变化加入 {fcr_added} 条")
+                    logger.debug(f"{platform_id}:{uid} 粉丝变化加入 {fcr_added} 条")
             except Exception as e:
-                print(f"[Timeline] {platform_id} 粉丝检测失败: {e}")
+                logger.warning(f"{platform_id} 粉丝检测失败: {e}")
 
             # ---- 作品/内容列表变化（快照对比推断，所有平台通用）----
             try:
@@ -367,13 +370,13 @@ class TimelineBuilder:
                         entries.append(entry)
                         pl_added += 1
                     platform_count += pl_added
-                    print(f"[Timeline] {platform_id}:{uid} {content_label}变化加入 {pl_added} 条")
+                    logger.debug(f"{platform_id}:{uid} {content_label}变化加入 {pl_added} 条")
             except Exception as e:
-                print(f"[Timeline] {platform_id} 作品检测失败: {e}")
+                logger.warning(f"{platform_id} 作品检测失败: {e}")
 
-            print(f"[Timeline] {platform_id}:{uid} 本平台共加入 {platform_count} 条")
+            logger.debug(f"{platform_id}:{uid} 本平台共加入 {platform_count} 条")
 
-        print(f"[Timeline] 合计 {len(entries)} 条，来自 {list(platform_uids.keys())}")
+        logger.info(f"时间线构建完成: 共 {len(entries)} 条，涉及平台 {list(platform_uids.keys())}")
 
         # 按时间戳倒序排列
         entries.sort(key=lambda e: e.timestamp, reverse=True)

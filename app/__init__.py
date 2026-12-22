@@ -30,9 +30,9 @@ def create_app() -> Flask:
     )
     app.config["SECRET_KEY"] = os.environ.get("FLASK_SECRET_KEY", os.urandom(24).hex())
 
-    # 镜像 stdout/stderr 到内存日志中枢（前端终端面板的数据源）
-    from app.services.log_hub import install_tee
-    install_tee()
+    # 初始化统一日志系统（控制台 / LogHub SSE / 按需文件落盘 + 标准库 logging 桥接）
+    from app.logging_config import setup_logging
+    setup_logging()
 
     # 惰性注册本地 ONNX 人脸提取器（若已安装 numpy/opencv/onnxruntime，零启动耗时）
     from app.services.face_extractor import ensure_default_face_extractor

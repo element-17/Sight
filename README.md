@@ -234,6 +234,7 @@ Sight/
 
 - [`docs/API.md`](docs/API.md)：REST / SSE 接口契约总览
 - [`docs/MANUAL.md`](docs/MANUAL.md)：平台适配器规范、错误边界约定与新平台接入指南
+- [`docs/LOGGING.md`](docs/LOGGING.md)：统一日志模块架构、分级准则、脱敏规则与配置规范
 - [`docs/BILIBILI_ARCHIVES.md`](docs/BILIBILI_ARCHIVES.md)：公开存档数据源调研与接入说明
 
 ---

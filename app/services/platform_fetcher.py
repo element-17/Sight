@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Optional
 
 from app.data.store import DataStore
+from app.logging_config import get_logger
 from app.platforms import get_adapter
 from app.platforms.base import dataclass_to_dict
 
@@ -206,8 +207,8 @@ def fetch_platform_all(
         )
         if snap_pl:
             result["playlists"] = snap_pl["items"]
-            print(
-                f"[{platform}] /all playlists 命中新鲜快照({int(snapshot_age(snap_pl) or 0)}s): "
+            get_logger(f"platform.{platform}").debug(
+                f"/all playlists 命中新鲜快照({int(snapshot_age(snap_pl) or 0)}s): "
                 f"{len(result['playlists'])} 项"
             )
         else:
@@ -215,13 +216,13 @@ def fetch_platform_all(
             result["playlists"] = item_dicts
             if item_dicts:
                 pending_snapshots.append(("playlists", {"count": len(item_dicts), "items": item_dicts}))
-                print(f"[{platform}] /all playlists 实时拉取: {len(item_dicts)} 项")
+                get_logger(f"platform.{platform}").debug(f"/all playlists 实时拉取: {len(item_dicts)} 项")
             else:
-                print(f"[{platform}] /all playlists 实时拉取为空")
+                get_logger(f"platform.{platform}").debug("/all playlists 实时拉取为空")
     except AuthExpiredError:
         raise
     except Exception as e:
-        print(f"[{platform}] /all playlists 异常: {e}")
+        get_logger(f"platform.{platform}").warning(f"/all playlists 异常: {e}")
         _record_error("playlists", e)
 
     # 3. 历史 / 听歌排行（网易云专有）
@@ -247,8 +248,8 @@ def fetch_platform_all(
         )
         if snap_ev:
             result["events"] = snap_ev["items"]
-            print(
-                f"[{platform}] /all events 命中新鲜快照({int(snapshot_age(snap_ev) or 0)}s): "
+            get_logger(f"platform.{platform}").debug(
+                f"/all events 命中新鲜快照({int(snapshot_age(snap_ev) or 0)}s): "
                 f"{len(result['events'])} 条"
             )
         else:
@@ -256,13 +257,13 @@ def fetch_platform_all(
             result["events"] = event_dicts
             if event_dicts:
                 pending_snapshots.append(("events", {"count": len(event_dicts), "items": event_dicts}))
-                print(f"[{platform}] /all events 实时拉取: {len(event_dicts)} 条")
+                get_logger(f"platform.{platform}").debug(f"/all events 实时拉取: {len(event_dicts)} 条")
             else:
-                print(f"[{platform}] /all events 实时拉取为空")
+                get_logger(f"platform.{platform}").debug("/all events 实时拉取为空")
     except AuthExpiredError:
         raise
     except Exception as e:
-        print(f"[{platform}] /all events 异常: {e}")
+        get_logger(f"platform.{platform}").warning(f"/all events 异常: {e}")
         _record_error("events", e)
 
     # 5. 关注 / 粉丝

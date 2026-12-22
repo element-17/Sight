@@ -17,6 +17,9 @@ from app.config import (
     MAX_RETRIES,
 )
 from app.credentials import CredentialManager
+from app.logging_config import get_logger
+
+logger = get_logger("platform.netease")
 
 
 class NeteaseClient:
@@ -98,7 +101,7 @@ class NeteaseClient:
                 # 非 200 也返回，让上层处理
                 return result
             except requests.RequestException as e:
-                print(f"[HTTP] 请求失败 (attempt {attempt + 1}/{MAX_RETRIES}): {e}")
+                logger.warning(f"POST 请求失败 (attempt {attempt + 1}/{MAX_RETRIES}): {e}")
                 if attempt < MAX_RETRIES - 1:
                     time.sleep(1.5)
         return {"code": -1, "message": "网络请求失败"}
@@ -115,7 +118,7 @@ class NeteaseClient:
                     return resp.json()
                 return {"code": resp.status_code, "message": resp.text[:200]}
             except requests.RequestException as e:
-                print(f"[HTTP] GET 失败 (attempt {attempt + 1}/{MAX_RETRIES}): {e}")
+                logger.warning(f"GET 请求失败 (attempt {attempt + 1}/{MAX_RETRIES}): {e}")
                 if attempt < MAX_RETRIES - 1:
                     time.sleep(1.5)
         return {"code": -1, "message": "网络请求失败"}

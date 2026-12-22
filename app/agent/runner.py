@@ -29,8 +29,10 @@ from app.agent.state import extract_text_content
 from app.agent.tracing import build_graph_run_config, flush_tracing
 from app.credentials import _PLATFORM_NAMES
 from app.data.store import DataStore
+from app.logging_config import get_logger
 from app.paths import get_runtime_dir
-from app.services.log_hub import get_log_hub
+
+logger = get_logger("agent")
 
 CST = timezone(timedelta(hours=8))
 MAX_SESSION_EVENTS = 600
@@ -176,7 +178,17 @@ class AgentRunManager:
 
     def _log(self, msg: str, level: str = "info") -> None:
         try:
-            get_log_hub().publish(f"[Agent] {msg}", level=level, source="agent")
+            lv = (level or "info").strip().lower()
+            if lv in ("error", "err"):
+                logger.error(msg)
+            elif lv in ("warn", "warning"):
+                logger.warning(msg)
+            elif lv == "success":
+                logger.success(msg)
+            elif lv == "debug":
+                logger.debug(msg)
+            else:
+                logger.info(msg)
         except Exception:
             pass
 

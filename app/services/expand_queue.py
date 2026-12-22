@@ -17,8 +17,11 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from app.data.store import DataStore
+from app.logging_config import get_logger
 from app.platforms import get_pool, known_platform_ids
 from app.services.social_expander import expand_social
+
+logger = get_logger("service.expand")
 
 # 各平台两次任务之间的最小间隔（秒）；适配器内部还有限速，这里是队列级兜底
 PLATFORM_MIN_INTERVALS = {"douyin": 2.0, "weibo": 1.0}
@@ -139,7 +142,7 @@ class PlatformQueue:
             try:
                 self._store.update_expand_task(t.id, "cancelled", error=reason)
             except Exception as e:
-                print(f"[ExpandQueue] 任务 {t.id} 取消状态落库失败: {e}")
+                logger.error(f"任务 {t.id} 取消状态落库失败: {e}")
         return len(removed)
 
     def cancel_in_flight(self, predicate) -> int:
@@ -201,7 +204,7 @@ class PlatformQueue:
             try:
                 self._store.update_expand_task(task.id, "running")
             except Exception as e:
-                print(f"[ExpandQueue] 任务 {task.id} running 状态落库失败: {e}")
+                logger.error(f"任务 {task.id} running 状态落库失败: {e}")
             try:
                 payload = expand_social(
                     task.params,
@@ -232,7 +235,7 @@ class PlatformQueue:
             try:
                 self._store.update_expand_task(task.id, "cancelled", error="用户中断")
             except Exception as e:
-                print(f"[ExpandQueue] 任务 {task.id} 中断状态落库失败: {e}")
+                logger.error(f"任务 {task.id} 中断状态落库失败: {e}")
             return
         failed = error is not None
         if payload is not None and not failed:
@@ -249,14 +252,14 @@ class PlatformQueue:
                 self._pause_reason = error or "；".join(
                     (payload or {}).get("errors", {}).values()
                 ) or "连续多次展开失败"
-                print(f"[ExpandQueue] {self.platform} 队列已熔断暂停: {self._pause_reason}")
+                logger.warning(f"{self.platform} 队列已熔断暂停: {self._pause_reason}")
                 # 快速失败：取消该平台剩余排队任务，避免积压拖死整体进度
                 # （典型如对方列表隐私/接口限制，重试也是失败；Cookie 修复后可重新入队）
                 dropped = self.cancel_pending(
                     lambda t: True, reason=f"队列熔断暂停：{self._pause_reason}"
                 )
                 if dropped:
-                    print(f"[ExpandQueue] {self.platform} 已取消 {dropped} 个排队任务")
+                    logger.warning(f"{self.platform} 已取消 {dropped} 个排队任务")
         else:
             self._consecutive_fail = 0
         try:
@@ -268,7 +271,7 @@ class PlatformQueue:
             else:
                 self._store.update_expand_task(task.id, "done", result=payload)
         except Exception as e:
-            print(f"[ExpandQueue] 任务 {task.id} 结果落库失败: {e}")
+            logger.error(f"任务 {task.id} 结果落库失败: {e}")
 
 
 class ExpandQueueManager:
@@ -299,11 +302,11 @@ class ExpandQueueManager:
         try:
             self._store.purge_old_expand_tasks()
         except Exception as e:
-            print(f"[ExpandQueue] 清理过期任务失败: {e}")
+            logger.error(f"清理过期任务失败: {e}")
         try:
             rows = self._store.get_recoverable_expand_tasks()
         except Exception as e:
-            print(f"[ExpandQueue] 恢复遗留任务失败: {e}")
+            logger.error(f"恢复遗留任务失败: {e}")
             return
         for row in rows:
             try:
@@ -322,7 +325,7 @@ class ExpandQueueManager:
             )
             self._queue_for(task.platform).push(task)
         if rows:
-            print(f"[ExpandQueue] 已恢复 {len(rows)} 个遗留展开任务")
+            logger.info(f"已恢复 {len(rows)} 个遗留展开任务")
 
     # ==================== 入队 ====================
 
@@ -385,7 +388,7 @@ class ExpandQueueManager:
                 try:
                     self._store.update_expand_task(task_id, "cancelled", error="平台队列已满")
                 except Exception as e:
-                    print(f"[ExpandQueue] 任务 {task_id} 回滚落库失败: {e}")
+                    logger.error(f"任务 {task_id} 回滚落库失败: {e}")
                 rejected += 1
         return {
             "queued": queued, "duplicates": duplicates, "rejected": rejected,

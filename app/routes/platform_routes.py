@@ -3,6 +3,7 @@ import time
 
 from flask import request
 
+from app.logging_config import get_logger
 from app.platforms import get_adapter
 from app.routes.common import (
     _error,
@@ -102,7 +103,7 @@ def platform_all(platform):
         if errors:
             detail = "partial: " + "; ".join(errors)
             result["_errors"] = errors
-            print(f"[{platform}] /all 部分数据加载失败: {'; '.join(errors)}")
+            get_logger(f"platform.{platform}").warning(f"/all 部分数据加载失败: {'; '.join(errors)}")
 
         _log_fetch("GET /all", platform, uid, True, elapsed_ms, detail)
         return _result(result)

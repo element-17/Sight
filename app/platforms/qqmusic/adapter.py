@@ -39,6 +39,9 @@ from app.platforms.base import (
     EventItem,
 )
 from app.config import REQUEST_TIMEOUT, MAX_RETRIES
+from app.logging_config import get_logger
+
+logger = get_logger("platform.qqmusic")
 
 
 class QQMusicAdapter(BasePlatformAdapter):
@@ -167,16 +170,16 @@ class QQMusicAdapter(BasePlatformAdapter):
                     return self._parse_response(resp.text)
                 if resp.status_code in (429, 403):
                     wait = 3 + attempt * 2
-                    print(f"[QQ音乐] HTTP {resp.status_code}, 等待 {wait}s...")
+                    logger.warning(f"HTTP {resp.status_code}, 等待 {wait}s... path={path}")
                     time.sleep(wait)
                     continue
-                print(f"[QQ音乐] HTTP {resp.status_code} path={path}")
+                logger.warning(f"HTTP {resp.status_code} path={path}")
                 last_error = f"HTTP {resp.status_code}"
                 if attempt < MAX_RETRIES - 1:
                     time.sleep(1)
             except requests.RequestException as e:
                 last_error = str(e)
-                print(f"[QQ音乐] 请求异常: {e}")
+                logger.warning(f"GET 请求异常: {e}")
                 if attempt < MAX_RETRIES - 1:
                     time.sleep(1)
         raise RuntimeError(f"[QQ音乐] GET {path} 失败: {last_error}")
@@ -223,16 +226,16 @@ class QQMusicAdapter(BasePlatformAdapter):
                     return self._parse_response(resp.text)
                 if resp.status_code in (429, 403):
                     wait = 3 + attempt * 2
-                    print(f"[QQ音乐] HTTP {resp.status_code}, 等待 {wait}s...")
+                    logger.warning(f"POST HTTP {resp.status_code}, 等待 {wait}s... path={path}")
                     time.sleep(wait)
                     continue
-                print(f"[QQ音乐] HTTP {resp.status_code} path={path}")
+                logger.warning(f"POST HTTP {resp.status_code} path={path}")
                 last_error = f"HTTP {resp.status_code}"
                 if attempt < MAX_RETRIES - 1:
                     time.sleep(1)
             except requests.RequestException as e:
                 last_error = str(e)
-                print(f"[QQ音乐] POST 请求异常: {e}")
+                logger.warning(f"POST 请求异常: {e}")
                 if attempt < MAX_RETRIES - 1:
                     time.sleep(1)
         raise RuntimeError(f"[QQ音乐] POST {path} 失败: {last_error}")
@@ -303,7 +306,7 @@ class QQMusicAdapter(BasePlatformAdapter):
                 return result.stdout
             return ""
         except (subprocess.TimeoutExpired, FileNotFoundError) as e:
-            print(f"[QQ音乐] curl 请求异常: {e}")
+            logger.warning(f"curl 请求异常: {e}")
             return ""
 
     def _get_curl_cookie_str(self) -> str:
@@ -333,13 +336,13 @@ class QQMusicAdapter(BasePlatformAdapter):
                 err_str = str(e)
                 # SSL 错误降级到 curl
                 if "SSLError" in err_str or "EOF occurred" in err_str:
-                    print(f"[QQ音乐] SSL 错误，降级为 curl: {url[:60]}...")
+                    logger.warning(f"SSL 错误，降级为 curl: {url[:60]}...")
                     curl_result = self._curl_get(url, timeout=REQUEST_TIMEOUT)
                     if curl_result:
                         return curl_result
-                    print(f"[QQ音乐] curl 也失败")
+                    logger.warning("curl 降级请求也失败")
                 else:
-                    print(f"[QQ音乐] 页面请求异常: {e}")
+                    logger.warning(f"页面请求异常: {e}")
                 last_error = str(e)
                 if attempt < MAX_RETRIES - 1:
                     time.sleep(1)
@@ -497,7 +500,7 @@ class QQMusicAdapter(BasePlatformAdapter):
                 )
 
         if users:
-            print(f"[QQ音乐] musicu.fcg 搜索 → {len(users)} 个用户")
+            logger.debug(f"musicu.fcg 搜索 → {len(users)} 个用户")
         return users
 
     # ==================== 用户资料 ====================
@@ -543,7 +546,7 @@ class QQMusicAdapter(BasePlatformAdapter):
             try:
                 fcg_stats = self._try_get_follow_count_via_fcg(uid)
             except RuntimeError as e:
-                print(f"[QQ音乐] {e}")
+                logger.debug(f"fcg 关注统计附加失败（忽略）: {e}")
                 fcg_stats = None
             if fcg_stats:
                 if profile.extra is None:
@@ -726,7 +729,7 @@ class QQMusicAdapter(BasePlatformAdapter):
                                     items.append(item)
 
             if items:
-                print(f"[QQ音乐] 手机版 SSR 获取到 {len(items)} 个歌单")
+                logger.debug(f"手机版 SSR 获取到 {len(items)} 个歌单")
             return items
 
         except RuntimeError:
@@ -957,7 +960,7 @@ class QQMusicAdapter(BasePlatformAdapter):
                     time.sleep(1)
             except requests.RequestException as e:
                 last_error = str(e)
-                print(f"[QQ音乐] {kind}列表请求异常: {e}")
+                logger.warning(f"{kind}列表请求异常: {e}")
                 if attempt < max_attempts - 1:
                     time.sleep(1)
         raise RuntimeError(f"[QQ音乐] {kind}列表请求失败: {last_error}")
@@ -1124,13 +1127,13 @@ class QQMusicAdapter(BasePlatformAdapter):
                     try:
                         fcg_stats = self._try_get_follow_count_via_fcg(uid)
                         if fcg_stats and fcg_stats.get("follow", 0) > 0:
-                            print(f"[QQ音乐] 关注列表: {uid} 是加密用户，关注数 {fcg_stats['follow']}")
+                            logger.debug(f"关注列表: {uid} 是加密用户，关注数 {fcg_stats['follow']}")
                         else:
                             ssr_count = self._try_get_ssr_count(uid, "FollowNum")
                             if ssr_count is not None and ssr_count > 0:
-                                print(f"[QQ音乐] SSR 关注数: {ssr_count}")
+                                logger.debug(f"SSR 关注数: {ssr_count}")
                     except RuntimeError as e:
-                        print(f"[QQ音乐] 加密用户统计获取失败: {e}")
+                        logger.debug(f"加密用户统计获取失败: {e}")
                 return [], False, -1
 
         all_items = []
@@ -1155,6 +1158,6 @@ class QQMusicAdapter(BasePlatformAdapter):
                 break
 
         if all_items:
-            print(f"[QQ音乐] {kind}列表: {len(all_items)} 人")
+            logger.debug(f"{kind}列表: {len(all_items)} 人")
         more = skip + len(all_items) < total
         return all_items, more, total

@@ -3,8 +3,11 @@ import time
 
 from flask import request
 
+from app.logging_config import get_logger
 from app.routes.common import _error, _log_fetch, _result, bp, get_store
 from app.services.timeline import TimelineBuilder
+
+logger = get_logger("route.timeline")
 
 
 def _parse_uid_map(uids_param: str) -> dict[str, str]:
@@ -47,9 +50,9 @@ def unified_timeline():
         entries = TimelineBuilder.build(uid_map, limit_per_platform=limit, store=get_store())
         try:
             inserted = get_store().insert_timeline_entries(entries)
-            print(f"[API /timeline] 时间线持久化: {inserted} 条新增")
+            logger.debug(f"时间线持久化完成: 新增 {inserted} 条")
         except Exception as e:
-            print(f"[API /timeline] 时间线持久化失败: {e}")
+            logger.error(f"时间线持久化失败: {e}")
 
         _log_fetch("GET /timeline", "multi", uid_list, True, (time.perf_counter() - t0) * 1000, f"{len(entries)} entries")
         if fmt == "text":

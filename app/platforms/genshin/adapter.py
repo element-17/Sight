@@ -35,6 +35,9 @@ from app.platforms.base import (
     ContentItem,
 )
 from app.config import MAX_RETRIES
+from app.logging_config import get_logger
+
+logger = get_logger("platform.genshin")
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -173,7 +176,7 @@ class GenshinAdapter(BasePlatformAdapter):
                     timeout=(10, 15),
                 )
                 if resp.status_code == 404:
-                    print(f"[原神] Enka 无此用户 (404) uid={uid}")
+                    logger.debug(f"Enka 无此用户 (404) uid={uid}")
                     return {}
                 if resp.status_code == 424:
                     raise RuntimeError(f"[原神] Enka 维护中 (424) uid={uid}，请稍后重试")

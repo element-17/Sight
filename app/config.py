@@ -40,3 +40,12 @@ FLASK_HOST = os.environ.get("SIGHT_HOST", "").strip() or "127.0.0.1"
 FLASK_PORT = _env_int("SIGHT_PORT", 5001)
 # 独立可执行包默认关闭 debug 与 reloader；源码开发运行默认开启
 FLASK_DEBUG = _env_bool("SIGHT_DEBUG", default=not is_frozen())
+
+# ==================== 日志系统 ====================
+LOG_LEVEL = (os.environ.get("SIGHT_LOG_LEVEL") or "INFO").strip().upper()
+LOG_FILE_LEVEL = (os.environ.get("SIGHT_LOG_FILE_LEVEL") or "DEBUG").strip().upper()
+LOG_HUB_LEVEL = (os.environ.get("SIGHT_LOG_HUB_LEVEL") or "DEBUG").strip().upper()
+LOG_ENABLE_FILE = _env_bool("SIGHT_LOG_ENABLE_FILE", default=True)
+LOG_ACCESS = _env_bool("SIGHT_LOG_ACCESS", default=False)
+LOG_ROTATION = (os.environ.get("SIGHT_LOG_ROTATION") or "10 MB").strip()
+LOG_RETENTION = (os.environ.get("SIGHT_LOG_RETENTION") or "14 days").strip()

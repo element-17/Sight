@@ -17,7 +17,10 @@ import time
 import threading
 from pathlib import Path
 
+from app.logging_config import get_logger
 from app.paths import get_runtime_dir, is_frozen
+
+logger = get_logger("service.qqmusic_qr")
 
 BASE_DIR = get_runtime_dir()
 TMP_DIR = BASE_DIR / "tmp"
@@ -83,6 +86,7 @@ class QRLoginSession:
             stderr=subprocess.PIPE,
             env=env,
         )
+        logger.info(f"QQ音乐扫码子进程已启动 (pid={self._process.pid}, target_uid={target_uid})")
 
         return {"status": "started"}
 
@@ -130,6 +134,7 @@ class QRLoginSession:
                             data["error"] = f"子进程异常退出 (code {rc})"
                             if stderr:
                                 data["error"] += f": {stderr[:200]}"
+                    logger.error(f"QQ音乐扫码子进程异常退出 (code={rc}): {data['error']}")
 
         return {
             "status": data.get("status", "idle"),
@@ -477,16 +482,14 @@ def main():
                                         })
                     except Exception as e:
                         follow_error = f"关注列表拉取失败: {e}"
-                        (TMP_DIR / "qr_follow_error.log").write_text(str(e), encoding="utf-8")
+                        sys.stderr.write(f"[qqmusic_qr_worker] {follow_error}\n")
                 elif not follow_error:
                     follow_error = "未定位到目标用户的 UIN，无法获取关注列表"
 
             except Exception as e:
                 import traceback
                 follow_error = f"登录后数据抓取失败: {type(e).__name__}: {e}"
-                (TMP_DIR / "qr_fetch_error.log").write_text(
-                    f"{type(e).__name__}: {e}\n{traceback.format_exc()}", encoding="utf-8"
-                )
+                sys.stderr.write(f"[qqmusic_qr_worker] {follow_error}\n{traceback.format_exc()}\n")
 
             # 清理 — 关闭浏览器
             try:
@@ -509,7 +512,7 @@ def main():
         import traceback
         write_status({"status": "error", "error": f"{type(e).__name__}: {e}"})
         try:
-            (TMP_DIR / "qr_error.log").write_text(traceback.format_exc(), encoding="utf-8")
+            sys.stderr.write(f"[qqmusic_qr_worker] fatal: {type(e).__name__}: {e}\n{traceback.format_exc()}\n")
         except Exception:
             pass
 

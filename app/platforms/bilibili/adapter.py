@@ -21,6 +21,9 @@ from app.platforms.base import (
     EventItem,
 )
 from app.config import REQUEST_TIMEOUT, MAX_RETRIES
+from app.logging_config import get_logger
+
+logger = get_logger("platform.bilibili")
 
 
 def _dict(x) -> dict:
@@ -53,7 +56,7 @@ class BilibiliAdapter(BasePlatformAdapter):
         s = requests.Session()
         cookies = self._load_cookies()
         if not cookies.get("SESSDATA"):
-            print("[B站] 警告: 未检测到 SESSDATA，部分接口可能受限")
+            logger.warning("未检测到 SESSDATA，部分接口可能受限")
         for key, value in cookies.items():
             s.cookies.set(key, value)
         s.headers.update({
@@ -103,13 +106,13 @@ class BilibiliAdapter(BasePlatformAdapter):
                     last_error = f"HTTP {resp.status_code}（风控拦截）"
                     if attempt < max_attempts - 1:
                         wait_time = min(3 + self._consecutive_rate_limits * 2, 8)
-                        print(f"[B站] HTTP {resp.status_code}，等待 {wait_time}s 重试... endpoint={endpoint}")
+                        logger.warning(f"HTTP {resp.status_code}，等待 {wait_time}s 重试... endpoint={endpoint}")
                         time.sleep(wait_time)
                         self._last_request_at = time.time()  # 避免下轮 _rate_limit 再次重复等待
                     continue
 
                 if resp.status_code != 200:
-                    print(f"[B站] HTTP {resp.status_code}，等待重试... endpoint={endpoint}")
+                    logger.warning(f"HTTP {resp.status_code}，等待重试... endpoint={endpoint}")
                     last_error = f"HTTP {resp.status_code}"
                     if attempt < max_attempts - 1:
                         time.sleep(1.5 + attempt)
@@ -122,9 +125,9 @@ class BilibiliAdapter(BasePlatformAdapter):
                     self._consecutive_rate_limits += 1
                     last_error = "空响应（疑似反爬虫拦截）"
                     if attempt >= max_attempts - 1:
-                        print(f"[B站] 空响应持续，疑似反爬虫拦截，放弃 endpoint={endpoint}")
+                        logger.error(f"空响应持续，疑似反爬虫拦截，放弃 endpoint={endpoint}")
                         break
-                    print(f"[B站] 空响应 (attempt {attempt+1})，短暂等待后重试... endpoint={endpoint}")
+                    logger.warning(f"空响应 (attempt {attempt+1})，短暂等待后重试... endpoint={endpoint}")
                     time.sleep(2.0)
                     self._last_request_at = time.time()
                     continue
@@ -134,9 +137,9 @@ class BilibiliAdapter(BasePlatformAdapter):
                 if data is None or not isinstance(data, dict):
                     last_error = f"非字典响应 type={type(data).__name__}"
                     if attempt >= max_attempts - 1:
-                        print(f"[B站] 非字典响应持续 type={type(data).__name__}，放弃 endpoint={endpoint}")
+                        logger.error(f"非字典响应持续 type={type(data).__name__}，放弃 endpoint={endpoint}")
                         break
-                    print(f"[B站] 非字典响应 type={type(data).__name__} (attempt {attempt+1})，等待重试... endpoint={endpoint}")
+                    logger.warning(f"非字典响应 type={type(data).__name__} (attempt {attempt+1})，等待重试... endpoint={endpoint}")
                     time.sleep(1.5)
                     self._last_request_at = time.time()
                     continue
@@ -154,19 +157,19 @@ class BilibiliAdapter(BasePlatformAdapter):
                     self._consecutive_rate_limits += 1
                     if attempt < max_attempts - 1:
                         wait_time = min(3 + self._consecutive_rate_limits * 1.5, 8)
-                        print(f"[B站] 频率限制 (-799)，等待 {wait_time}s 重试... endpoint={endpoint}")
+                        logger.warning(f"频率限制 (-799)，等待 {wait_time}s 重试... endpoint={endpoint}")
                         time.sleep(wait_time)
                         self._last_request_at = time.time()
                     continue
 
-                print(f"[B站] API 返回异常: code={code}, msg={msg}, endpoint={endpoint}")
+                logger.warning(f"API 返回异常: code={code}, msg={msg}, endpoint={endpoint}")
                 self.last_api_error = last_error
                 # 业务错误（目标不存在/未登录/权限不足等）重试无意义，直接上抛
                 raise RuntimeError(f"[B站] {last_error}, endpoint={endpoint}")
 
             except (requests.RequestException, ValueError, AttributeError) as e:
                 last_error = str(e)
-                print(f"[B站] 请求失败 (attempt {attempt+1}): {e}")
+                logger.warning(f"请求失败 (attempt {attempt+1}): {e}")
                 if attempt < max_attempts - 1:
                     time.sleep(1.5 + attempt)
                     self._last_request_at = time.time()

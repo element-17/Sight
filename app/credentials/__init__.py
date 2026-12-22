@@ -16,7 +16,10 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from app.logging_config import get_logger
 from app.paths import get_runtime_dir
+
+logger = get_logger("credentials")
 
 # credentials 目录（源码运行在项目根目录；打包运行在可执行文件同级目录）
 CREDENTIALS_DIR = get_runtime_dir() / "credentials"
@@ -63,7 +66,7 @@ class CredentialManager:
                 data = json.load(f)
             return data if isinstance(data, dict) else {}
         except (json.JSONDecodeError, OSError) as e:
-            print(f"[credentials] accounts.json 读取失败，忽略: {e}")
+            logger.warning(f"accounts.json 读取失败，忽略: {e}")
             return {}
 
     @classmethod

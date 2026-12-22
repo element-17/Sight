@@ -41,6 +41,9 @@ from app.platforms.base import (
 from app.platforms.douyin.ref_builder.auth import DouyinAuth
 from app.platforms.douyin.ref_dy_apis.douyin_api import DouyinAPI
 from app.config import REQUEST_TIMEOUT, MAX_RETRIES
+from app.logging_config import get_logger
+
+logger = get_logger("platform.douyin")
 
 
 def _douyin_verified(u: dict) -> bool:
@@ -131,12 +134,13 @@ class DouyinAdapter(BasePlatformAdapter):
         cookies = self._load_cookies()
         if cookies:
             cookie_str = "; ".join([f"{k}={v}" for k, v in cookies.items()])
-            sid = cookies.get("sessionid", "")
-            print(f"[抖音] 加载 Cookie: {len(cookies)} 个字段（account_id={self.account_id or 'primary'}）"
-                  + (f", session={sid[:10]}..." if sid else ""))
+            has_sid = bool(cookies.get("sessionid"))
+            logger.debug(
+                f"加载 Cookie: {len(cookies)} 个字段（account_id={self.account_id or 'primary'}, has_session={has_sid}）"
+            )
             return cookie_str
 
-        print("[抖音] 警告: 未配置 Cookie")
+        logger.warning("未配置 Cookie")
         return ""
 
     @property
@@ -147,7 +151,7 @@ class DouyinAdapter(BasePlatformAdapter):
             self._auth = DouyinAuth()
             self._auth.perepare_auth(cookie_str)
             has_session = "sessionid" in self._auth.cookie if self._auth.cookie else False
-            print(f"[抖音] Auth 已加载: {len(self._auth.cookie or {})} 个字段, 有session={has_session}")
+            logger.debug(f"Auth 已加载: {len(self._auth.cookie or {})} 个字段, has_session={has_session}")
         return self._auth
 
     # ==================== 限速 ====================
@@ -208,7 +212,7 @@ class DouyinAdapter(BasePlatformAdapter):
                 }
                 return self._cache_set_user(uid, info)
         except Exception as e:
-            print(f"[抖音] _resolve_user_info({uid}) get_user_info 请求失败: {e}")
+            logger.warning(f"_resolve_user_info({uid}) get_user_info 请求失败: {e}")
 
         # 策略2: uid 是数字，检查是否是自己
         if uid.isdigit():
@@ -221,7 +225,7 @@ class DouyinAdapter(BasePlatformAdapter):
             except Exception:
                 pass
 
-        print(f"[抖音] _resolve_user_info({uid}) 解析失败")
+        logger.warning(f"_resolve_user_info({uid}) 解析失败")
         return None
 
     # ==================== Status ====================
@@ -262,7 +266,7 @@ class DouyinAdapter(BasePlatformAdapter):
                     "avatarUrl": avatar_url,
                 }
                 self._last_login_error = ""
-                print(f"[抖音] get_login_user: {user_info['nickname']} (uid={uid})")
+                logger.debug(f"get_login_user: {user_info['nickname']} (uid={uid})")
             else:
                 status_msg = str((res or {}).get("status_msg") or "").strip() if isinstance(res, dict) else ""
                 self._last_login_error = (
@@ -270,7 +274,7 @@ class DouyinAdapter(BasePlatformAdapter):
                 )
         except Exception as e:
             self._last_login_error = f"[抖音] 登录态校验失败: {e}"
-            print(f"[抖音] _fetch_login_user 失败: {e}")
+            logger.warning(f"_fetch_login_user 失败: {e}")
 
         self._login_user_cache = user_info
         self._login_user_cache_at = time.time()
@@ -288,7 +292,7 @@ class DouyinAdapter(BasePlatformAdapter):
         try:
             return self._fetch_login_user(force=False)
         except Exception as e:
-            print(f"[抖音] get_login_user 失败: {e}")
+            logger.warning(f"get_login_user 失败: {e}")
             return None
 
     # ==================== 用户搜索 ====================
@@ -317,16 +321,16 @@ class DouyinAdapter(BasePlatformAdapter):
                     "fans": info.get("follower_count") or 0,
                     "is_verified": _douyin_verified(info),
                 })
-            print(f"[抖音] search_user '{keyword}': 找到 {len(results)} 个用户")
+            logger.debug(f"search_user '{keyword}': 找到 {len(results)} 个用户")
             return results
         except RuntimeError:
             raise
         except KeyError as e:
             msg = f"[抖音] 搜索用户失败：接口未返回 {e} 字段（Cookie 可能已过期或触发风控验证码，请更新 Cookie）"
-            print(msg)
+            logger.warning(msg)
             raise RuntimeError(msg) from e
         except Exception as e:
-            print(f"[抖音] search_user 失败: {e}")
+            logger.error(f"search_user 失败: {e}")
             raise RuntimeError(f"[抖音] 搜索用户失败: {e}") from e
 
     # ==================== 用户资料 ====================
@@ -345,7 +349,7 @@ class DouyinAdapter(BasePlatformAdapter):
             # 尝试解析用户信息
             user_info = self._resolve_user_info(uid)
             if not user_info:
-                print(f"[抖音] get_profile: 用户不存在或接口返回空 ({uid})")
+                logger.warning(f"get_profile: 用户不存在或接口返回空 ({uid})")
                 return None
 
             raw_user = user_info.get("raw_user", {})
@@ -656,14 +660,14 @@ class DouyinAdapter(BasePlatformAdapter):
             raise
         except json.JSONDecodeError as e:
             # 接口返回了 HTML 而非 JSON：典型为风控/人机验证拦截，需与"列表为空"区分开
-            print(f"[抖音] {kind} 接口返回非 JSON（疑似风控/验证码拦截）")
+            logger.warning(f"{kind} 接口返回非 JSON（疑似风控/验证码拦截）")
             raise RuntimeError(
                 f"[抖音] 拉取{kind}失败：接口返回非 JSON（疑似被风控/人机验证拦截，"
                 "请到 douyin.com 完成一次验证后重试，或更新 Cookie）"
             ) from e
         except Exception as e:
             # 其它拉取失败要让上层知道（graph_social 会把真实原因展示给前端），不能静默吞掉伪装成"没有列表"
-            print(f"[抖音] {kind} 拉取失败: {e}")
+            logger.error(f"{kind} 拉取失败: {e}")
             raise RuntimeError(f"[抖音] 拉取{kind}失败: {e}") from e
 
     def get_follows(self, uid: str, limit: int = 50, skip: int = 0) -> tuple[list[dict], bool, int]:

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { api, errorMessage } from "../api";
 import { classNames } from "../classes";
@@ -11,10 +11,66 @@ import {
   toggleTerminal,
   useAppStore,
 } from "../store";
-import type { ExpandTask, LogEntry, QueueStatus } from "../types";
+import type { ExpandTask, LogEntry, LogLevel, QueueStatus } from "../types";
 import styles from "./TerminalPanel.module.css";
 import Icon from "./ui/Icon";
+
 const cx = classNames(styles);
+
+type LevelMode = "standard" | "warn" | "error" | "all";
+
+const LEVEL_TAGS: Record<LogLevel, string> = {
+  debug: "DBG",
+  info: "INF",
+  success: "OK ",
+  warn: "WRN",
+  error: "ERR",
+};
+
+function normalizeLevel(raw?: string): LogLevel {
+  const lv = (raw || "info").trim().toLowerCase();
+  if (lv === "debug" || lv === "trace") return "debug";
+  if (lv === "success" || lv === "ok") return "success";
+  if (lv === "warn" || lv === "warning") return "warn";
+  if (lv === "error" || lv === "err" || lv === "critical" || lv === "fatal")
+    return "error";
+  return "info";
+}
+
+function sourceColor(source?: string): string {
+  const src = (source || "").trim();
+  if (!src) return "#8b93a1";
+  if (src.startsWith("fetch:")) return platformColor(src.slice("fetch:".length));
+  if (src.startsWith("platform."))
+    return platformColor(src.slice("platform.".length));
+  if (src === "agent" || src.startsWith("agent.")) return "#c084fc";
+  if (src.startsWith("service.")) return "#38bdf8";
+  if (src.startsWith("route.")) return "#60a5fa";
+  if (src === "http") return "#7dd3fc";
+  if (src === "startup" || src === "system" || src === "data" || src.startsWith("data."))
+    return "#94a3b8";
+  return platformColor(src);
+}
+
+function legacyCopy(text: string): boolean {
+  const previousFocus =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const field = Object.assign(document.createElement("textarea"), { value: text });
+  field.setAttribute("readonly", "");
+  field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+  document.body.append(field);
+  field.select();
+  try {
+    return typeof document.execCommand === "function"
+      ? document.execCommand("copy")
+      : false;
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    previousFocus?.focus({ preventScroll: true });
+  }
+}
 
 export default function TerminalPanel() {
   const state = useAppStore(
@@ -26,24 +82,47 @@ export default function TerminalPanel() {
     ),
     tab = state.terminalTab;
   const { entries, paused, setPaused, clearLogs } = useLogs();
+  const filterId = useId();
   const [filter, setFilter] = useState(""),
-    [copied, setCopied] = useState(false),
-    [copyError, setCopyError] = useState(""),
+    [levelMode, setLevelMode] = useState<LevelMode>("standard"),
+    [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle"),
+    [copyNotice, setCopyNotice] = useState(""),
     [unread, setUnread] = useState(0),
     [resuming, setResuming] = useState(""),
     [stoppingQueue, setStoppingQueue] = useState(false),
     [resumeError, setResumeError] = useState("");
+
   const logBox = useRef<HTMLDivElement>(null),
     pinned = useRef(true),
     previous = useRef<LogEntry[]>([]),
     copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
+    lastCopyAnnouncement = useRef(""),
     alive = useRef(true);
-  const filteredEntries = entries.filter(
-    (e) =>
-      !filter.trim() ||
-      e.text.toLowerCase().includes(filter.trim().toLowerCase()) ||
-      (e.source || "").toLowerCase().includes(filter.trim().toLowerCase()),
-  );
+
+  let errorCount = 0;
+  let warnCount = 0;
+  let debugCount = 0;
+  for (const e of entries) {
+    const lv = normalizeLevel(e.level);
+    if (lv === "error") errorCount++;
+    else if (lv === "warn") warnCount++;
+    else if (lv === "debug") debugCount++;
+  }
+
+  const keyword = filter.trim().toLowerCase();
+  const filteredEntries = entries.filter((e) => {
+    const lv = normalizeLevel(e.level);
+    if (levelMode === "standard" && lv === "debug") return false;
+    if (levelMode === "warn" && lv !== "warn" && lv !== "error") return false;
+    if (levelMode === "error" && lv !== "error") return false;
+    if (!keyword) return true;
+    return (
+      e.text.toLowerCase().includes(keyword) ||
+      (e.source || "").toLowerCase().includes(keyword) ||
+      lv.includes(keyword)
+    );
+  });
+
   function scrollToBottom() {
     const el = logBox.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -70,7 +149,7 @@ export default function TerminalPanel() {
   }, [entries]);
   useEffect(() => {
     if (state.terminalOpen && pinned.current) scrollToBottom();
-  }, [state.terminalOpen, tab]);
+  }, [state.terminalOpen, tab, levelMode]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -78,23 +157,52 @@ export default function TerminalPanel() {
       clearTimeout(copyTimer.current);
     };
   }, []);
+
+  function announceCopy(ok: boolean, detail?: string) {
+    clearTimeout(copyTimer.current);
+    let msg = ok ? "已复制" : detail || "复制失败";
+    if (msg === lastCopyAnnouncement.current) msg += "\u00A0";
+    lastCopyAnnouncement.current = msg;
+    setCopyState(ok ? "copied" : "failed");
+    setCopyNotice(msg);
+    copyTimer.current = setTimeout(() => {
+      if (!alive.current) return;
+      setCopyState("idle");
+      setCopyNotice("");
+    }, ok ? 1800 : 2800);
+  }
+
   async function copyLogs() {
+    const payload = filteredEntries
+      .map((e) => {
+        const lv = normalizeLevel(e.level);
+        const src = e.source || "system";
+        return `[${e.ts}] [${LEVEL_TAGS[lv].trim()}] [${src}] ${e.text}`;
+      })
+      .join("\n");
+    if (!payload) {
+      announceCopy(false, "当前无可复制的日志");
+      return;
+    }
     try {
-      await navigator.clipboard.writeText(
-        filteredEntries.map((e) => `[${e.ts}] ${e.text}`).join("\n"),
-      );
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(payload);
+      } else if (!legacyCopy(payload)) {
+        throw new Error("浏览器未授予剪贴板权限");
+      }
       if (!alive.current) return;
-      setCopied(true);
-      setCopyError("");
-      clearTimeout(copyTimer.current);
-      copyTimer.current = setTimeout(() => setCopied(false), 1200);
+      announceCopy(true);
     } catch (e) {
+      if (legacyCopy(payload)) {
+        if (!alive.current) return;
+        announceCopy(true);
+        return;
+      }
       if (!alive.current) return;
-      setCopyError("复制失败：" + errorMessage(e));
-      clearTimeout(copyTimer.current);
-      copyTimer.current = setTimeout(() => setCopyError(""), 2500);
+      announceCopy(false, "复制失败：" + errorMessage(e));
     }
   }
+
   const summary = queueSummary(state.queues);
   async function resumeQueue(platform: string) {
     setResuming(platform || "all");
@@ -144,24 +252,33 @@ export default function TerminalPanel() {
   }
   function showQueueLogs() {
     setTerminalTab("logs");
-    setFilter("");
+    setFilter("expand");
+    setLevelMode("all");
   }
 
   return (
     <>
-      <aside className={cx("terminal-panel", { open: state.terminalOpen })}>
+      <aside
+        aria-label="运行日志与任务队列面板"
+        className={cx("terminal-panel", { open: state.terminalOpen })}
+      >
         <div className={cx("terminal-inner")}>
           <div className={cx("terminal-head")}>
             <div className={cx("terminal-tabs")}>
               <button
+                type="button"
                 className={cx("t-tab", { active: tab === "logs" })}
                 onClick={() => {
                   setTerminalTab("logs");
                 }}
               >
                 {" 运行日志 "}
+                {errorCount > 0 ? (
+                  <span className={cx("tab-badge err")}>{errorCount}</span>
+                ) : null}
               </button>
               <button
+                type="button"
                 className={cx("t-tab", {
                   active: tab === "queue",
                   warn: summary.paused > 0,
@@ -179,7 +296,9 @@ export default function TerminalPanel() {
               </button>
             </div>
             <button
+              type="button"
               title="收起面板"
+              aria-label="收起面板"
               className={cx("t-close")}
               onClick={() => {
                 toggleTerminal(false);
@@ -191,17 +310,24 @@ export default function TerminalPanel() {
           {tab === "logs" ? (
             <Fragment>
               <div className={cx("terminal-toolbar")}>
+                <label htmlFor={filterId} className={cx("visually-hidden")}>
+                  过滤日志关键字或来源模块
+                </label>
                 <input
+                  id={filterId}
                   value={filter}
                   type="text"
-                  placeholder="过滤：平台 / 状态 / 关键字…"
+                  placeholder="过滤：模块 / 平台 / 关键字…"
                   className={cx("t-filter")}
                   onChange={(event) => {
                     setFilter(event.currentTarget.value);
                   }}
                 ></input>
                 <button
+                  type="button"
                   title={paused ? "已暂停接收，点击恢复" : "接收中，点击暂停"}
+                  aria-label={paused ? "恢复接收日志" : "暂停接收日志"}
+                  aria-pressed={paused}
                   className={cx("t-btn", { on: !paused })}
                   onClick={() => {
                     setPaused(!paused);
@@ -210,7 +336,9 @@ export default function TerminalPanel() {
                   <Icon name={paused ? "play" : "pause"} size={13}></Icon>
                 </button>
                 <button
+                  type="button"
                   title="清屏（仅本地显示）"
+                  aria-label="清空当前显示的日志"
                   className={cx("t-btn")}
                   onClick={() => {
                     clearLogs();
@@ -218,16 +346,96 @@ export default function TerminalPanel() {
                 >
                   <Icon name="trash" size={13}></Icon>
                 </button>
+                <span className={cx("copy-wrap")}>
+                  <button
+                    type="button"
+                    title={
+                      copyState === "copied"
+                        ? "已复制"
+                        : copyState === "failed"
+                          ? copyNotice.trim()
+                          : "复制当前显示的日志"
+                    }
+                    aria-label="复制当前显示的日志"
+                    data-copied={copyState === "copied" ? "" : undefined}
+                    data-failed={copyState === "failed" ? "" : undefined}
+                    className={cx("t-btn", {
+                      on: copyState === "copied",
+                      "btn-err": copyState === "failed",
+                    })}
+                    onClick={() => {
+                      void copyLogs();
+                    }}
+                  >
+                    <Icon
+                      name={copyState === "copied" ? "check" : "copy"}
+                      size={13}
+                    ></Icon>
+                  </button>
+                  <span
+                    role="status"
+                    className={cx("copy-status", {
+                      visible: Boolean(copyNotice),
+                      err: copyState === "failed",
+                    })}
+                  >
+                    {copyNotice}
+                  </span>
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="日志级别过滤"
+                className={cx("level-bar")}
+              >
                 <button
-                  title={
-                    copyError || (copied ? "已复制" : "复制当前显示的日志")
-                  }
-                  className={cx("t-btn")}
-                  onClick={() => {
-                    copyLogs();
-                  }}
+                  type="button"
+                  aria-pressed={levelMode === "standard"}
+                  className={cx("lv-chip", { active: levelMode === "standard" })}
+                  onClick={() => setLevelMode("standard")}
                 >
-                  <Icon name={copied ? "check" : "edit"} size={13}></Icon>
+                  {"常规"}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={levelMode === "warn"}
+                  className={cx("lv-chip chip-warn", {
+                    active: levelMode === "warn",
+                  })}
+                  onClick={() => setLevelMode("warn")}
+                >
+                  {"警告+"}
+                  {warnCount + errorCount > 0 ? (
+                    <span className={cx("chip-count")}>
+                      {warnCount + errorCount}
+                    </span>
+                  ) : null}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={levelMode === "error"}
+                  className={cx("lv-chip chip-err", {
+                    active: levelMode === "error",
+                  })}
+                  onClick={() => setLevelMode("error")}
+                >
+                  {"仅错误"}
+                  {errorCount > 0 ? (
+                    <span className={cx("chip-count")}>{errorCount}</span>
+                  ) : null}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={levelMode === "all"}
+                  className={cx("lv-chip chip-dbg", {
+                    active: levelMode === "all",
+                  })}
+                  onClick={() => setLevelMode("all")}
+                >
+                  {"含调试"}
+                  {debugCount > 0 ? (
+                    <span className={cx("chip-count")}>{debugCount}</span>
+                  ) : null}
                 </button>
               </div>
               <div
@@ -237,39 +445,44 @@ export default function TerminalPanel() {
                   onScroll();
                 }}
               >
-                {copyError ? (
-                  <div className={cx("log-line lv-error")}>
-                    <span className={cx("log-text")}>{copyError}</span>
-                  </div>
-                ) : null}
                 {!filteredEntries.length ? (
                   <div className={cx("log-empty")}>
                     {filter
                       ? "没有匹配的日志"
-                      : "暂无日志，触发一次数据刷新试试"}
+                      : levelMode === "standard" && debugCount > 0
+                        ? `当前有 ${debugCount} 条调试日志已折叠，点击「含调试」查看`
+                        : levelMode === "error" || levelMode === "warn"
+                          ? "当前筛选级别下暂无日志"
+                          : "暂无日志，触发一次数据刷新试试"}
                   </div>
                 ) : null}
-                {filteredEntries.map((e) => (
-                  <div key={e.seq} className={cx("log-line", `lv-${e.level}`)}>
-                    <span className={cx("log-ts")}>{e.ts}</span>
-                    {e.source &&
-                    e.source !== "console" &&
-                    e.source !== "stderr" ? (
-                      <span
-                        style={{
-                          color: platformColor(e.source.replace("fetch:", "")),
-                        }}
-                        className={cx("log-src")}
-                      >
-                        {e.source}
+                {filteredEntries.map((e) => {
+                  const lv = normalizeLevel(e.level);
+                  const src = e.source || "";
+                  const showSrc =
+                    Boolean(src) && src !== "console" && src !== "stderr";
+                  return (
+                    <div key={e.seq} className={cx("log-line", `lv-${lv}`)}>
+                      <span className={cx("log-ts")}>{e.ts}</span>
+                      <span className={cx("log-lv", `lv-tag-${lv}`)}>
+                        {LEVEL_TAGS[lv]}
                       </span>
-                    ) : null}
-                    <span className={cx("log-text")}>{e.text}</span>
-                  </div>
-                ))}
+                      {showSrc ? (
+                        <span
+                          style={{ color: sourceColor(src) }}
+                          className={cx("log-src")}
+                        >
+                          {src}
+                        </span>
+                      ) : null}
+                      <span className={cx("log-text")}>{e.text}</span>
+                    </div>
+                  );
+                })}
               </div>
               {unread > 0 ? (
                 <button
+                  type="button"
                   className={cx("new-badge")}
                   onClick={() => {
                     scrollToBottom();
@@ -363,8 +576,10 @@ export default function TerminalPanel() {
                       </span>
                       {q.paused ? (
                         <button
+                          type="button"
                           disabled={resuming === q.platform}
                           title="解除熔断，恢复该平台队列"
+                          aria-label={`恢复${platformName(q.platform)}队列`}
                           className={cx("t-btn")}
                           onClick={() => {
                             resumeQueue(q.platform);

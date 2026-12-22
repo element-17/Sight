@@ -18,7 +18,10 @@ from urllib.parse import urlparse
 import requests
 from langchain_openai import ChatOpenAI
 
+from app.logging_config import get_logger
 from app.paths import get_runtime_dir
+
+logger = get_logger("agent.config")
 
 PROVIDER_OPENAI = "openai_compatible"
 PROVIDER_GEMINI = "gemini"
@@ -193,7 +196,7 @@ def _read_file_config() -> dict[str, Any]:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError) as e:
-        print(f"[agent.llm_config] llm.json 读取失败，忽略: {e}")
+        logger.warning(f"llm.json 读取失败，忽略: {e}")
         return {}
 
 

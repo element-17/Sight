@@ -31,6 +31,9 @@ from app.platforms.base import (
     EventItem,
 )
 from app.config import REQUEST_TIMEOUT, MAX_RETRIES
+from app.logging_config import get_logger
+
+logger = get_logger("platform.xhs")
 
 
 class XhsAdapter(BasePlatformAdapter):
@@ -79,15 +82,15 @@ class XhsAdapter(BasePlatformAdapter):
                 return None
             try:
                 from ref_xhs_pc.auth import XHSPcAuth
-                print(f"[小红书] 加载 Cookie（account_id={self.account_id or 'primary'}）")
+                logger.debug(f"加载 Cookie（account_id={self.account_id or 'primary'}）")
                 self._auth_pc = XHSPcAuth.from_cookie(cookie_str)
                 self._init_error = ""
                 self._failed_cookie_str = None
-                print("[小红书] PC Auth 已加载")
+                logger.debug("PC Auth 已加载")
             except Exception as e:
                 self._init_error = str(e)
                 self._failed_cookie_str = cookie_str
-                print(f"[小红书] PC Auth 初始化失败: {e}")
+                logger.warning(f"PC Auth 初始化失败: {e}")
                 return None
         return self._auth_pc
 
@@ -103,10 +106,10 @@ class XhsAdapter(BasePlatformAdapter):
                     api.bootstrap()
                 self._api_pc = api
                 self._init_error = ""
-                print("[小红书] PC API 已初始化")
+                logger.debug("PC API 已初始化")
             except Exception as e:
                 self._init_error = str(e)
-                print(f"[小红书] PC API 初始化失败: {e}")
+                logger.warning(f"PC API 初始化失败: {e}")
                 return None
         return self._api_pc
 
@@ -156,7 +159,7 @@ class XhsAdapter(BasePlatformAdapter):
                     }
             return None
         except Exception as e:
-            print(f"[小红书] get_login_user 失败: {e}")
+            logger.warning(f"get_login_user 失败: {e}")
             return None
 
     # ==================== 用户搜索 ====================
@@ -192,7 +195,7 @@ class XhsAdapter(BasePlatformAdapter):
                 })
             return results
         except Exception as e:
-            print(f"[小红书] search_user 失败: {e}")
+            logger.error(f"search_user 失败: {e}")
             raise
 
     # ==================== 用户资料 ====================
