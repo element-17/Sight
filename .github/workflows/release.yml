@@ -47,13 +47,13 @@ jobs:
       skip_reason: ${{ steps.plan.outputs.skip_reason }}
     steps:
       - name: Checkout full git history and tags
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
           fetch-tags: true
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -79,7 +79,7 @@ jobs:
 
       - name: Upload generated release notes
         if: steps.plan.outputs.should_release == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-notes
           path: release_notes.md
@@ -99,17 +99,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22.12.0"
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"
@@ -140,7 +140,7 @@ jobs:
           npm run test:e2e
 
       - name: Upload built frontend bundle (app/web)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: sight-web-dist
           path: app/web
@@ -163,16 +163,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download built frontend bundle (app/web)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: sight-web-dist
           path: app/web
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"
@@ -192,7 +192,7 @@ jobs:
           python scripts/smoke_test_bundle.py --bundle-dir dist/Sight --expected-version "${{ needs.plan-release.outputs.tag }}"
 
       - name: Upload packaged release archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-asset-${{ matrix.name }}
           path: release/Sight-*
@@ -207,14 +207,14 @@ jobs:
       contents: write
     steps:
       - name: Download all platform archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: release-asset-*
           path: release
           merge-multiple: true
 
       - name: Download release notes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: release-notes
           path: .

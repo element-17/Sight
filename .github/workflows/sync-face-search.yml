@@ -28,7 +28,7 @@ jobs:
       TARGET_BRANCH: face-search
     steps:
       - name: Checkout repository (full history)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
           token: ${{ secrets.SYNC_BRANCH_TOKEN || github.token }}
