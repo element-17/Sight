@@ -202,9 +202,11 @@ npm run build                   # 构建生产产物至 app/web/
 - `id` 为 `primary` 的条目作为默认主凭证，其余启用的条目自动参与 `AdapterPool` 轮询并发。
 - 未配置凭证也可正常启动服务，仅对应需鉴权的公开平台接口受限。
 
-### LangSmith 追踪配置（可选）
+### LangSmith 追踪与 Studio 调试（可选）
 
 应用启动时会自动加载运行目录下的 `.env`（进程已有环境变量优先，`.env` 已被 `.gitignore` 忽略）。参考 [`.env.example`](.env.example) 配置 `LANGSMITH_TRACING=true`、`LANGSMITH_API_KEY`、`LANGSMITH_PROJECT=sight` 后，即可自动追踪 LangGraph 全链路节点、单次工具调用（`tool` Span）与 Gemini 原生多模态调用（`llm` Span，仅记录媒体元信息与 Token 用量，不上传原始二进制流），并按 `session_id` 聚合多轮追问与中断恢复线程。
+
+如需在 **LangSmith Studio** 中可视化查看状态图拓扑并单步调试节点，可安装 `pip install -U "langgraph-cli[inmem]"` 后执行 `langgraph dev --allow-blocking`（读取根目录 [`langgraph.json`](langgraph.json) 与 [`app/agent/studio.py`](app/agent/studio.py)；Windows 中文环境建议在 `.env` 或终端中设置 `PYTHONUTF8=1` 以规避上游 `langgraph-api` 的 GBK 解码问题）。
 
 ---
 

@@ -1549,6 +1549,33 @@ class LangSmithTracingTests(unittest.TestCase):
                 {"input_tokens": 320, "output_tokens": 64, "total_tokens": 384},
             )
 
+    def test_studio_make_graph_compiles_without_checkpointer_and_exposes_topology(self):
+        from app.agent import studio as studio_mod
+
+        studio_mod._STUDIO_STORE = None
+        try:
+            compiled = studio_mod.make_graph()
+            self.assertIsNone(compiled.checkpointer)
+            drawable = compiled.get_graph()
+            node_ids = set(drawable.nodes.keys())
+            for expected in (
+                "discover_identities",
+                "confirm_identities",
+                "collect_baseline",
+                "investigator",
+                "execute_tools",
+                "synthesize_profile",
+                "verify_citations",
+                "followup_agent",
+                "followup_tools",
+            ):
+                self.assertIn(expected, node_ids)
+            mermaid = drawable.draw_mermaid()
+            self.assertIn("discover_identities", mermaid)
+            self.assertIn("verify_citations", mermaid)
+        finally:
+            studio_mod._STUDIO_STORE = None
+
 
 if __name__ == "__main__":
     unittest.main()

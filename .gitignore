@@ -63,3 +63,4 @@ app/VERSION
 # Local agent skills & promo video scratch workspace
 .agents/
 docs/video/
+.langgraph_api/
