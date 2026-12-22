@@ -1,14 +1,21 @@
 """
-SQLite 数据存储
+SQLite 数据存储（data/snapshots.db）
 
-表结构：
-  snapshots:
-    - id          INTEGER PRIMARY KEY
-    - platform    TEXT     (netease / bilibili / ...)
-    - uid         TEXT     用户 ID
-    - data_type   TEXT     (profile / playlists / records / events / follows)
-    - data_json   TEXT     JSON 数据；标记快照格式为 {"_marker": true, "_hash": "..."}
-    - created_at  TEXT     ISO 时间戳
+表结构总览（16 张业务表 + 1 张 FTS5 虚拟表，表级与字段级注释直接写入建表 DDL 并保存在 sqlite_master.sql）：
+  基础业务表（本模块）：
+    - snapshots        原始平台数据快照（含 SHA256 内容哈希去重标记）
+    - timeline         跨平台行为演化时间线（由快照 Diff 与动态事件幂等落库）
+    - graphs           已保存关系图谱画布快照
+    - expand_tasks     社交关系异步展开队列任务
+    - agent_profiles   AI Agent 深度人物侧写档案与会话
+  规范化图谱与人脸表（graph_store.py）：
+    - social_nodes     全局去重社交账号节点
+    - social_edges     全局规范化社交关系边
+    - graph_members    图谱与账号节点多对多归属
+    - face_embeddings  账号多媒体人脸特征向量（float32 BLOB）
+  长期情报库与混合检索表（intel_schema.py）：
+    - entities / entity_accounts / entity_claims / entity_revisions
+    - intel_chunks / intel_chunks_fts (FTS5) / intel_embeddings / entity_collisions
 
 核心优化——哈希去重：
   每次保存快照前，对数据内容计算 SHA256 哈希（去除了时间等元数据字段）。
@@ -24,9 +31,12 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Iterator, Optional
 
-from app.data.graph_store import GraphFaceStoreMixin
+from app.data.graph_store import GRAPH_FACE_TABLE_DDLS, GraphFaceStoreMixin
+from app.data.intel_schema import INTEL_TABLE_DDLS
 from app.data.intel_store import IntelStoreMixin
+from app.data.schema_comments import DDLSpec, format_ddl, sync_sqlite_ddl_comments
 from app.paths import get_runtime_dir
+
 
 # 数据库路径（源码运行在项目根目录；打包运行在可执行文件同级目录）
 DB_DIR = get_runtime_dir() / "data"
@@ -34,6 +44,102 @@ DB_PATH = DB_DIR / "snapshots.db"
 
 # 北京时间
 CST = timezone(timedelta(hours=8))
+
+CORE_TABLE_DDLS: dict[str, str] = {
+    "snapshots": format_ddl(
+        """
+        CREATE TABLE IF NOT EXISTS snapshots ( -- 原始平台数据快照表（含 SHA256 内容哈希去重标记）
+            id          INTEGER PRIMARY KEY AUTOINCREMENT, -- 自增主键
+            platform    TEXT    NOT NULL,                  -- 平台标识（netease/bilibili/douyin/xhs/weibo/github/qqmusic/genshin）
+            uid         TEXT    NOT NULL,                  -- 平台用户唯一 ID
+            data_type   TEXT    NOT NULL,                  -- 快照数据类型（profile/playlists/records/events/follows/followers）
+            data_json   TEXT    NOT NULL,                  -- 快照 JSON 载荷；无变化时存去重标记 {"_marker": true, "_hash": "..."}
+            created_at  TEXT    NOT NULL                   -- 快照采集时间（ISO-8601，北京时间 +08:00）
+        )
+        """
+    ),
+    "timeline": format_ddl(
+        """
+        CREATE TABLE IF NOT EXISTS timeline ( -- 跨平台行为演化时间线表（由快照 Diff 与动态事件幂等落库）
+            id               INTEGER PRIMARY KEY AUTOINCREMENT, -- 自增主键
+            platform         TEXT    NOT NULL,                  -- 平台标识（如 netease/bilibili/douyin/github）
+            uid              TEXT    NOT NULL,                  -- 平台用户唯一 ID
+            event_type       TEXT    NOT NULL,                  -- 事件类型（如 发布视频/听歌记录/关注变化/粉丝变化/动态/评论/视频弹幕）
+            timestamp        INTEGER DEFAULT 0,                 -- 事件发生时间戳（Unix 毫秒；0 表示时间未知）
+            time_str         TEXT    DEFAULT '',                -- 人类可读时间字符串（如 YYYY-MM-DD HH:MM）
+            time_suffix      TEXT    DEFAULT '',                -- 时间精度标注（如 约10:30 / 10:00~10:30 / 时间未知）
+            summary          TEXT    DEFAULT '',                -- 事件一句话摘要（支持人工编辑）
+            detail           TEXT    DEFAULT '',                -- 事件详细内容或补充说明（支持人工编辑）
+            time_range_since TEXT    DEFAULT '',                -- 推断时间窗口起点（ISO-8601，快照 Diff 下界）
+            time_range_until TEXT    DEFAULT '',                -- 推断时间窗口终点（ISO-8601，快照 Diff 上界）
+            raw_json         TEXT    DEFAULT '{}',              -- 原始事件 JSON 载荷（含 type 与平台原始数据）
+            dedup_key        TEXT    NOT NULL UNIQUE,           -- 业务幂等去重键（平台:UID:类型:指纹，防重复入库）
+            created_at       TEXT    NOT NULL                   -- 记录首次入库时间（ISO-8601，北京时间 +08:00）
+        )
+        """
+    ),
+    "graphs": format_ddl(
+        """
+        CREATE TABLE IF NOT EXISTS graphs ( -- 已保存关系图谱画布快照表（与规范化节点/边表双向同步）
+            id          INTEGER PRIMARY KEY AUTOINCREMENT, -- 自增主键（图谱 ID）
+            name        TEXT    NOT NULL UNIQUE,           -- 图谱名称（唯一，同名保存覆盖更新）
+            keyword     TEXT    DEFAULT '',                -- 建图初始检索关键词或目标名称
+            node_count  INTEGER DEFAULT 0,                 -- 画布节点总数（冗余统计字段）
+            edge_count  INTEGER DEFAULT 0,                 -- 画布关系边总数（冗余统计字段）
+            data_json   TEXT    NOT NULL,                  -- 完整图谱画布 JSON（含 nodes/edges/layout/platforms）
+            created_at  TEXT    NOT NULL,                  -- 图谱创建时间（ISO-8601，北京时间 +08:00）
+            updated_at  TEXT    NOT NULL                   -- 图谱最近更新时间（ISO-8601，北京时间 +08:00）
+        )
+        """
+    ),
+    "expand_tasks": format_ddl(
+        """
+        CREATE TABLE IF NOT EXISTS expand_tasks ( -- 社交关系异步展开队列任务表（支持重启恢复与前端增量轮询）
+            id             INTEGER PRIMARY KEY AUTOINCREMENT, -- 自增主键（任务 ID，用于前端 since_id 增量轮询）
+            platform       TEXT    NOT NULL,                  -- 目标平台标识（按平台分队列限速与熔断）
+            uid            TEXT    NOT NULL,                  -- 待展开目标用户 UID
+            nickname       TEXT    DEFAULT '',                -- 待展开目标用户昵称（队列状态面板展示用）
+            graph_id       INTEGER,                           -- 所属图谱 ID（关联 graphs.id，可为空）
+            params_json    TEXT    NOT NULL DEFAULT '{}',     -- 展开入参 JSON（如 follows_limit/followers_limit/skip/sec_uid）
+            known_ids_json TEXT    DEFAULT '[]',              -- 入队时图谱已有节点 ID 列表 JSON（用于增量去重与互查）
+            status         TEXT    NOT NULL DEFAULT 'pending', -- 任务状态（pending/running/done/failed/cancelled）
+            result_json    TEXT,                              -- 执行成功后的新增节点与边结果 JSON 载荷
+            error          TEXT,                              -- 失败或取消原因说明
+            created_at     TEXT    NOT NULL,                  -- 任务入队时间（ISO-8601，北京时间 +08:00）
+            updated_at     TEXT    NOT NULL                   -- 任务状态最近更新时间（ISO-8601，北京时间 +08:00）
+        )
+        """
+    ),
+    "agent_profiles": format_ddl(
+        """
+        CREATE TABLE IF NOT EXISTS agent_profiles ( -- AI Agent 深度人物侧写档案与会话表（id 同步作为 LangGraph thread_id）
+            id                TEXT    PRIMARY KEY,             -- 侧写会话唯一 ID（UUID/短哈希，同时作为 LangGraph thread_id）
+            title             TEXT    NOT NULL,                -- 侧写档案标题
+            target_query      TEXT    DEFAULT '',              -- 用户输入的初始目标名称或检索线索
+            focus             TEXT    DEFAULT '',              -- 侧写重点关注方向或定制分析指令
+            uids_json         TEXT    NOT NULL DEFAULT '{}',   -- 已确认的跨平台账号映射 JSON（{platform: uid}）
+            graph_id          INTEGER,                         -- 关联的关系图谱 ID（关联 graphs.id，可为空）
+            status            TEXT    NOT NULL DEFAULT 'idle', -- 会话状态（idle/running/waiting_confirm/done/failed/cancelled）
+            model             TEXT    DEFAULT '',              -- 本次侧写使用的 LLM 模型标识
+            report_markdown   TEXT    DEFAULT '',              -- 带 [E#] 证据引用的 Markdown 深度侧写报告正文
+            structured_json   TEXT    DEFAULT '{}',            -- 结构化画像 JSON（profile_meta/baseline_stats/social_workspace/pending_interrupt）
+            evidence_json     TEXT    DEFAULT '{}',            -- 零幻觉证据账本 JSON（{E1: {source, summary, media...}}）
+            gaps_json         TEXT    DEFAULT '[]',            -- 信息缺口与待核查事项列表 JSON
+            trace_json        TEXT    DEFAULT '[]',            -- Agent 节点执行与工具调用轨迹列表 JSON
+            chat_history_json TEXT    DEFAULT '[]',            -- 基于报告的多轮追问对话历史 JSON（[{role, content, ts}]）
+            error             TEXT    DEFAULT '',              -- 异常中止时的根因错误信息
+            created_at        TEXT    NOT NULL,                -- 会话创建时间（ISO-8601，北京时间 +08:00）
+            updated_at        TEXT    NOT NULL                 -- 会话最近更新时间（ISO-8601，北京时间 +08:00）
+        )
+        """
+    ),
+}
+
+ALL_TABLE_DDLS: dict[str, DDLSpec] = {
+    **CORE_TABLE_DDLS,
+    **GRAPH_FACE_TABLE_DDLS,
+    **INTEL_TABLE_DDLS,
+}
 
 
 def _now_iso() -> str:
@@ -61,95 +167,23 @@ class DataStore(GraphFaceStoreMixin, IntelStoreMixin):
     def _init_db(self):
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS snapshots (
-                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                    platform    TEXT    NOT NULL,
-                    uid         TEXT    NOT NULL,
-                    data_type   TEXT    NOT NULL,
-                    data_json   TEXT    NOT NULL,
-                    created_at  TEXT    NOT NULL
-                )
-            """)
+            conn.execute(CORE_TABLE_DDLS["snapshots"])
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_snapshot_lookup
                 ON snapshots(platform, uid, data_type, created_at DESC)
             """)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS timeline (
-                    id               INTEGER PRIMARY KEY AUTOINCREMENT,
-                    platform         TEXT    NOT NULL,
-                    uid              TEXT    NOT NULL,
-                    event_type       TEXT    NOT NULL,
-                    timestamp        INTEGER DEFAULT 0,
-                    time_str         TEXT    DEFAULT '',
-                    time_suffix      TEXT    DEFAULT '',
-                    summary          TEXT    DEFAULT '',
-                    detail           TEXT    DEFAULT '',
-                    time_range_since TEXT    DEFAULT '',
-                    time_range_until TEXT    DEFAULT '',
-                    raw_json         TEXT    DEFAULT '{}',
-                    dedup_key        TEXT    NOT NULL UNIQUE,
-                    created_at       TEXT    NOT NULL
-                )
-            """)
+            conn.execute(CORE_TABLE_DDLS["timeline"])
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_timeline_lookup
                 ON timeline(platform, uid, created_at DESC)
             """)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS graphs (
-                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name        TEXT    NOT NULL UNIQUE,
-                    keyword     TEXT    DEFAULT '',
-                    node_count  INTEGER DEFAULT 0,
-                    edge_count  INTEGER DEFAULT 0,
-                    data_json   TEXT    NOT NULL,
-                    created_at  TEXT    NOT NULL,
-                    updated_at  TEXT    NOT NULL
-                )
-            """)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS expand_tasks (
-                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    platform      TEXT    NOT NULL,
-                    uid           TEXT    NOT NULL,
-                    nickname      TEXT    DEFAULT '',
-                    graph_id      INTEGER,
-                    params_json   TEXT    NOT NULL DEFAULT '{}',
-                    known_ids_json TEXT   DEFAULT '[]',
-                    status        TEXT    NOT NULL DEFAULT 'pending',
-                    result_json   TEXT,
-                    error         TEXT,
-                    created_at    TEXT    NOT NULL,
-                    updated_at    TEXT    NOT NULL
-                )
-            """)
+            conn.execute(CORE_TABLE_DDLS["graphs"])
+            conn.execute(CORE_TABLE_DDLS["expand_tasks"])
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_expand_task_graph
                 ON expand_tasks(graph_id, status, id)
             """)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS agent_profiles (
-                    id                TEXT    PRIMARY KEY,
-                    title             TEXT    NOT NULL,
-                    target_query      TEXT    DEFAULT '',
-                    focus             TEXT    DEFAULT '',
-                    uids_json         TEXT    NOT NULL DEFAULT '{}',
-                    graph_id          INTEGER,
-                    status            TEXT    NOT NULL DEFAULT 'idle',
-                    model             TEXT    DEFAULT '',
-                    report_markdown   TEXT    DEFAULT '',
-                    structured_json   TEXT    DEFAULT '{}',
-                    evidence_json     TEXT    DEFAULT '{}',
-                    gaps_json         TEXT    DEFAULT '[]',
-                    trace_json        TEXT    DEFAULT '[]',
-                    chat_history_json TEXT    DEFAULT '[]',
-                    error             TEXT    DEFAULT '',
-                    created_at        TEXT    NOT NULL,
-                    updated_at        TEXT    NOT NULL
-                )
-            """)
+            conn.execute(CORE_TABLE_DDLS["agent_profiles"])
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_agent_profiles_updated
                 ON agent_profiles(updated_at DESC)
@@ -157,6 +191,11 @@ class DataStore(GraphFaceStoreMixin, IntelStoreMixin):
             self._init_graph_face_schema(conn)
             self._init_intel_schema(conn)
             conn.commit()
+            sync_sqlite_ddl_comments(
+                conn,
+                ALL_TABLE_DDLS,
+                prereq_ddls={"intel_chunks_fts": [INTEL_TABLE_DDLS["intel_chunks"]]},
+            )
 
     # ==================== 哈希计算 ====================
 

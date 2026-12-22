@@ -19,7 +19,78 @@ import json
 import sqlite3
 from typing import Any, Iterable, Optional
 
+from app.data.schema_comments import format_ddl
+
 CST = timezone(timedelta(hours=8))
+
+GRAPH_FACE_TABLE_DDLS: dict[str, str] = {
+    "social_nodes": format_ddl(
+        """
+        CREATE TABLE IF NOT EXISTS social_nodes ( -- 全局规范化社交账号节点表（跨图谱复用去重）
+            node_id    TEXT    PRIMARY KEY,  -- 全局唯一节点 ID（格式：platform:uid）
+            platform   TEXT    NOT NULL,     -- 平台标识（如 bilibili/douyin/weibo/github/netease/xhs）
+            uid        TEXT    NOT NULL,     -- 平台用户唯一 ID
+            nickname   TEXT    DEFAULT '',   -- 用户昵称
+            avatar_url TEXT    DEFAULT '',   -- 用户头像图片 URL
+            sec_uid    TEXT    DEFAULT '',   -- 平台二级加密标识（主要用于抖音 sec_uid）
+            signature  TEXT    DEFAULT '',   -- 个人简介或个性签名
+            fans       INTEGER DEFAULT 0,    -- 粉丝数（用于大 V 过滤与核心圈加权）
+            verified   INTEGER DEFAULT 0,    -- 是否官方或认证账号（0=否，1=是）
+            extra_json TEXT    DEFAULT '{}', -- 其余扩展属性 JSON（如地区/性别/认证头衔/主页链接）
+            created_at TEXT    NOT NULL,     -- 节点首次入库时间（ISO-8601，北京时间 +08:00）
+            updated_at TEXT    NOT NULL      -- 节点资料最近更新时间（ISO-8601，北京时间 +08:00）
+        )
+        """
+    ),
+    "social_edges": format_ddl(
+        """
+        CREATE TABLE IF NOT EXISTS social_edges ( -- 全局规范化社交关系边表（无向对称边按 source <= target 落盘）
+            source        TEXT    NOT NULL,              -- 起点节点 ID（关联 social_nodes.node_id）
+            target        TEXT    NOT NULL,              -- 终点节点 ID（关联 social_nodes.node_id）
+            relation      TEXT    NOT NULL,              -- 关系类型（有向：follows；无向：same/alike/manual/face_same/co_appear）
+            confidence    REAL    NOT NULL DEFAULT 1.0,  -- 关系置信度或相似度得分（0.0~1.0）
+            evidence_json TEXT    NOT NULL DEFAULT '{}', -- 建边依据 JSON（如人脸比对详情/实体归并来源/模型版本）
+            created_at    TEXT    NOT NULL,              -- 关系边首次建立时间（ISO-8601，北京时间 +08:00）
+            updated_at    TEXT    NOT NULL,              -- 关系边最近更新时间（ISO-8601，北京时间 +08:00）
+            PRIMARY KEY (source, target, relation)       -- 联合主键：同一节点对的同种关系全局唯一
+        )
+        """
+    ),
+    "graph_members": format_ddl(
+        """
+        CREATE TABLE IF NOT EXISTS graph_members ( -- 图谱与账号节点多对多归属关联表
+            graph_id  INTEGER NOT NULL,     -- 所属图谱 ID（关联 graphs.id）
+            node_id   TEXT    NOT NULL,     -- 成员账号节点 ID（关联 social_nodes.node_id）
+            added_at  TEXT    NOT NULL,     -- 节点加入该图谱的时间（ISO-8601，北京时间 +08:00）
+            PRIMARY KEY (graph_id, node_id) -- 联合主键：同一图谱内同一节点唯一
+        )
+        """
+    ),
+    "face_embeddings": format_ddl(
+        """
+        CREATE TABLE IF NOT EXISTS face_embeddings ( -- 账号多媒体人脸特征向量表（L2 归一化 float32 BLOB）
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,   -- 自增主键（人脸特征记录 ID）
+            node_id       TEXT    NOT NULL,                    -- 归属账号节点 ID（关联 social_nodes.node_id）
+            media_hash    TEXT    NOT NULL,                    -- 源媒体内容哈希（防重复推理与定位本地缓存）
+            media_url     TEXT    DEFAULT '',                  -- 源媒体原始 URL（头像/动态配图/封面/视频帧）
+            media_type    TEXT    NOT NULL DEFAULT 'avatar',   -- 媒体来源类型（avatar/post/cover/frame/other）
+            face_index    INTEGER NOT NULL DEFAULT 0,          -- 同一图片中检测到的人脸序号（从 0 开始）
+            face_count    INTEGER NOT NULL DEFAULT 1,          -- 该张图片中检测到的总人脸数（用于区分单人照与合照）
+            is_primary    INTEGER NOT NULL DEFAULT 0,          -- 是否标定为账号本人主脸（0=否，1=是；区分 face_same 与 co_appear）
+            bbox_json     TEXT    NOT NULL DEFAULT '[]',       -- 人脸检测框坐标 JSON（[x1, y1, x2, y2]）
+            det_score     REAL    NOT NULL DEFAULT 1.0,        -- 人脸检测置信度（0.0~1.0）
+            quality_score REAL    NOT NULL DEFAULT 1.0,        -- 人脸清晰度与质量综合评分（0.0~1.0）
+            model_ver     TEXT    NOT NULL DEFAULT 'default',  -- 人脸特征提取模型版本（如 buffalo_l:w600k_r50，跨版本隔离）
+            dim           INTEGER NOT NULL,                    -- 特征向量维度（如 512）
+            embedding     BLOB    NOT NULL,                    -- L2 归一化 float32 特征向量二进制（字节数 = dim * 4）
+            crop_id       TEXT    NOT NULL DEFAULT '',         -- 本地人脸裁剪缩略图 ID（24 位十六进制，对应 /api/face/crop/{crop_id}）
+            meta_json     TEXT    NOT NULL DEFAULT '{}',       -- 扩展元信息 JSON（如出处动态/时间戳/裁剪参数）
+            created_at    TEXT    NOT NULL,                    -- 特征提取入库时间（ISO-8601，北京时间 +08:00）
+            UNIQUE(node_id, media_hash, face_index, model_ver) -- 联合唯一：同一节点同一媒体同人脸同模型仅存一条
+        )
+        """
+    ),
+}
 
 UNDIRECTED_RELATIONS = frozenset({"same", "alike", "manual", "face_same", "co_appear"})
 FACE_DERIVED_RELATIONS = ("face_same", "co_appear")
@@ -160,44 +231,14 @@ class GraphFaceStoreMixin:
     # ==================== 建表与老库自动回填迁移 ====================
 
     def _init_graph_face_schema(self, conn: sqlite3.Connection) -> None:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS social_nodes (
-                node_id    TEXT    PRIMARY KEY,
-                platform   TEXT    NOT NULL,
-                uid        TEXT    NOT NULL,
-                nickname   TEXT    DEFAULT '',
-                avatar_url TEXT    DEFAULT '',
-                sec_uid    TEXT    DEFAULT '',
-                signature  TEXT    DEFAULT '',
-                fans       INTEGER DEFAULT 0,
-                verified   INTEGER DEFAULT 0,
-                extra_json TEXT    DEFAULT '{}',
-                created_at TEXT    NOT NULL,
-                updated_at TEXT    NOT NULL
-            )
-            """
-        )
+        conn.execute(GRAPH_FACE_TABLE_DDLS["social_nodes"])
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_social_nodes_plat_uid
             ON social_nodes(platform, uid)
             """
         )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS social_edges (
-                source        TEXT    NOT NULL,
-                target        TEXT    NOT NULL,
-                relation      TEXT    NOT NULL,
-                confidence    REAL    NOT NULL DEFAULT 1.0,
-                evidence_json TEXT    NOT NULL DEFAULT '{}',
-                created_at    TEXT    NOT NULL,
-                updated_at    TEXT    NOT NULL,
-                PRIMARY KEY (source, target, relation)
-            )
-            """
-        )
+        conn.execute(GRAPH_FACE_TABLE_DDLS["social_edges"])
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_social_edges_src
@@ -216,46 +257,14 @@ class GraphFaceStoreMixin:
             ON social_edges(relation, confidence DESC)
             """
         )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS graph_members (
-                graph_id  INTEGER NOT NULL,
-                node_id   TEXT    NOT NULL,
-                added_at  TEXT    NOT NULL,
-                PRIMARY KEY (graph_id, node_id)
-            )
-            """
-        )
+        conn.execute(GRAPH_FACE_TABLE_DDLS["graph_members"])
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_graph_members_node
             ON graph_members(node_id)
             """
         )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS face_embeddings (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                node_id       TEXT    NOT NULL,
-                media_hash    TEXT    NOT NULL,
-                media_url     TEXT    DEFAULT '',
-                media_type    TEXT    NOT NULL DEFAULT 'avatar',
-                face_index    INTEGER NOT NULL DEFAULT 0,
-                face_count    INTEGER NOT NULL DEFAULT 1,
-                is_primary    INTEGER NOT NULL DEFAULT 0,
-                bbox_json     TEXT    NOT NULL DEFAULT '[]',
-                det_score     REAL    NOT NULL DEFAULT 1.0,
-                quality_score REAL    NOT NULL DEFAULT 1.0,
-                model_ver     TEXT    NOT NULL DEFAULT 'default',
-                dim           INTEGER NOT NULL,
-                embedding     BLOB    NOT NULL,
-                crop_id       TEXT    NOT NULL DEFAULT '',
-                meta_json     TEXT    NOT NULL DEFAULT '{}',
-                created_at    TEXT    NOT NULL,
-                UNIQUE(node_id, media_hash, face_index, model_ver)
-            )
-            """
-        )
+        conn.execute(GRAPH_FACE_TABLE_DDLS["face_embeddings"])
         # 幂等列迁移：老表若缺少 crop_id 列自动补齐
         face_cols = {
             r["name"]
