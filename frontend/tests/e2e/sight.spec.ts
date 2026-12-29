@@ -158,7 +158,7 @@ test("terminal logs fall back to polling and queue tab stays usable", async ({
   await expect(
     page.getByText("[netease] 资料加载完成", { exact: true }),
   ).toBeVisible();
-  await page.getByPlaceholder("过滤：平台 / 状态 / 关键字…").fill("missing");
+  await page.getByLabel("过滤日志关键字或来源模块").fill("missing");
   await expect(page.getByText("没有匹配的日志", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "任务队列", exact: true }).click();
   await expect(page.getByText("空闲", { exact: true })).toBeVisible();
